@@ -33,13 +33,12 @@ COPY scraper/ /app/scraper/
 COPY shared/ /app/shared/
 
 RUN pip install --no-deps --force-reinstall /app/shared \
-    && mkdir -p /app/db /app/data \
-    && chown app:app /app/db /app/data
+    && mkdir -p /app/db \
+    && chown app:app /app/db
 
 USER app
 
 ENV PYTHONPATH=/app/scraper
-ENV RULES_FILE=/app/data/scraper_rules.json
 
 HEALTHCHECK --interval=60s --timeout=5s --start-period=30s --retries=3 \
     CMD curl -f http://localhost:9090/health || exit 1
