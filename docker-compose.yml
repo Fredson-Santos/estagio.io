@@ -29,7 +29,7 @@ services:
       - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-estagio}
       - SCRAPER_URL=http://scraper:9090
       - CORS_ORIGINS=${CORS_ORIGINS}
-      - ADMIN_API_KEY=${ADMIN_API_KEY:-changeme}
+      - ADMIN_API_KEY=${ADMIN_API_KEY:?defina ADMIN_API_KEY}
     depends_on:
       postgres:
         condition: service_healthy
@@ -52,9 +52,9 @@ services:
       - BACKEND_URL=http://backend:8000
       - HOST=0.0.0.0
       - PORT=4321
-      - ADMIN_API_KEY=${ADMIN_API_KEY:-changeme}
-      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-changeme_admin_password}
-      - ADMIN_SECRET=${ADMIN_SECRET:-generate_a_long_random_secret_here_minimum_32_chars}
+      - ADMIN_API_KEY=${ADMIN_API_KEY:?defina ADMIN_API_KEY}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:?defina ADMIN_PASSWORD}
+      - ADMIN_SECRET=${ADMIN_SECRET:?defina ADMIN_SECRET}
       - PUBLIC_UMAMI_WEBSITE_ID=${PUBLIC_UMAMI_WEBSITE_ID:-}
       - PUBLIC_UMAMI_SCRIPT_URL=${PUBLIC_UMAMI_SCRIPT_URL:-https://umami.conekta.dev/script.js}
       - PUBLIC_UMAMI_DOMAINS=${PUBLIC_UMAMI_DOMAINS:-}
@@ -84,20 +84,11 @@ services:
     environment:
       - SCRAPER_DB_PATH=/app/db/scraper.db
       - BACKEND_URL=http://backend:8000
-      - BACKEND_API_KEY=${ADMIN_API_KEY:-changeme}
-      - LLM_PROVIDER=${LLM_PROVIDER:-groq}
-      - LLM_MODEL=${LLM_MODEL:-llama-3.1-8b-instant}
-      - GROQ_API_KEY=${GROQ_API_KEY}
-      - GROQ_MODEL=${GROQ_MODEL:-llama-3.3-70b-versatile}
-      - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - GEMINI_API_KEY=${GEMINI_API_KEY}
-      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
-      - AREA_MATCHER_MODE=${AREA_MATCHER_MODE:-regex}
+      - BACKEND_API_KEY=${ADMIN_API_KEY:?defina ADMIN_API_KEY}
       - ETL_INTERVAL_HOURS=${ETL_INTERVAL_HOURS:-6}
-      - RULES_FILE=/app/data/scraper_rules.json
+      - STALE_AFTER_HOURS=${STALE_AFTER_HOURS:-72}
     volumes:
       - scraper_data:/app/db
-      - scraper_rules:/app/data
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9090/health"]
       interval: 60s
@@ -111,7 +102,6 @@ services:
 volumes:
   pgdata:
   scraper_data:
-  scraper_rules:
 
 networks:
   estagio_net:
