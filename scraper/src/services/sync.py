@@ -2,6 +2,7 @@ import logging
 from urllib.parse import urlparse
 import httpx
 from sqlalchemy.future import select
+from sqlalchemy.orm import selectinload
 from src.db.database import AsyncSessionLocal
 from src.db.models import ScrapedJob
 
@@ -20,7 +21,10 @@ async def sync_to_backend(backend_url: str, api_key: str, batch_size: int = 100)
     while True:
         async with AsyncSessionLocal() as session:
             result = await session.execute(
-                select(ScrapedJob).where(ScrapedJob.synced == False).limit(batch_size)
+                select(ScrapedJob)
+                .options(selectinload(ScrapedJob.source))
+                .where(ScrapedJob.synced == False)
+                .limit(batch_size)
             )
             jobs = result.scalars().all()
             if not jobs:
@@ -48,6 +52,7 @@ async def sync_to_backend(backend_url: str, api_key: str, batch_size: int = 100)
                     "is_pcd": j.is_pcd,
                     "contract_type": j.contract_type,
                     "duration_months": j.duration_months,
+                    "source_name": j.source.name if j.source else None,
                 })
 
             try:
@@ -92,3 +97,61 @@ async def sync_expirations(backend_url: str, api_key: str, expired_urls: list[st
     except httpx.HTTPError as exc:
         logger.error("sync_expirations falhou ao enviar expiradas: %s", exc)
         return {"expired": 0, "error": str(exc)}
+
+
+SEEN_CHUNK = 1000
+
+
+async def report_seen_and_reconcile(
+    backend_url: str,
+    api_key: str,
+    seen_urls: dict[str, list[str]],
+    reconcile_hosts: dict[str, str],
+    stale_after_hours: int,
+) -> dict:
+    """Informa ao backend as URLs vistas e fecha vagas sumidas das plataformas reconciliáveis.
+
+    Uma plataforma só é reconciliada se retornou vagas nesta execução: coleta vazia
+    (erro, bloqueio, API fora do ar) nunca fecha vagas.
+    """
+    headers = {"X-Admin-Key": api_key}
+    base = backend_url.rstrip("/")
+    all_urls = list(dict.fromkeys(u for urls in seen_urls.values() for u in urls))
+    summary: dict = {"seen": 0, "expired": {}}
+
+    try:
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            for i in range(0, len(all_urls), SEEN_CHUNK):
+                resp = await client.post(
+                    f"{base}/api/v1/seen", json={"urls": all_urls[i : i + SEEN_CHUNK]}, headers=headers
+                )
+                resp.raise_for_status()
+                summary["seen"] += resp.json().get("updated", 0)
+
+            for platform, host in reconcile_hosts.items():
+                if not seen_urls.get(platform):
+                    logger.warning("Reconciliação de %s ignorada: nenhuma vaga coletada.", platform)
+                    continue
+                resp = await client.post(
+                    f"{base}/api/v1/expire-stale",
+                    json={"host": host, "older_than_hours": stale_after_hours},
+                    headers=headers,
+                )
+                resp.raise_for_status()
+                summary["expired"][platform] = resp.json().get("expired", 0)
+    except httpx.HTTPError as exc:
+        logger.error("report_seen_and_reconcile falhou: %s", exc)
+        summary["error"] = str(exc)
+        return summary
+
+    logger.info("Reconciliação: %d vagas confirmadas, expiradas por plataforma: %s", summary["seen"], summary["expired"])
+    return summary
+
+
+async def fetch_active_urls(backend_url: str, api_key: str) -> list[str]:
+    """URLs de todas as vagas ativas no backend (base da checagem de expiração)."""
+    url = f"{backend_url.rstrip('/')}/api/v1/active-urls"
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        resp = await client.get(url, headers={"X-Admin-Key": api_key})
+        resp.raise_for_status()
+        return resp.json()

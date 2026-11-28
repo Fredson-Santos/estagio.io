@@ -1,3 +1,4 @@
+import httpx
 from datetime import datetime, timedelta, timezone
 import uuid
 import pytest
@@ -96,31 +97,53 @@ async def test_cleanup_job_deletes_old_synced(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_check_expired_job_calls_sync_expirations(tmp_path, monkeypatch):
-    from src.config import settings
-    db_file = tmp_path / "scraper_expired_test.db"
-    monkeypatch.setattr(settings, "SCRAPER_DB_PATH", str(db_file))
-
-    from src.db.database import engine, Base, AsyncSessionLocal
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-
-    async with AsyncSessionLocal() as session:
-        source = Source(name="Test", type="json", base_url="https://test.io", status=SourceStatus.ACTIVE)
-        session.add(source)
-        await session.commit()
-
-        job = ScrapedJob(
-            id=uuid.uuid4(), title="J1", company="C", modality=JobModality.REMOTE,
-            area=JobArea.TI_SOFTWARE, source_url="https://test.io/expired", source_id="1",
-            source_uuid=source.id, synced=True
-        )
-        session.add(job)
-        await session.commit()
-
-    with patch("src.main.check_expired_urls", return_value=["https://test.io/expired"]) as mock_check, \
-         patch("src.main.sync_expirations", return_value={"expired": 1}) as mock_sync:
+async def test_check_expired_job_uses_backend_active_urls():
+    """A checagem cobre as vagas ativas do backend, não só as do SQLite local."""
+    active = ["https://acme.gupy.io/job/1", "https://test.io/expired"]
+    with patch("src.main.fetch_active_urls", return_value=active) as mock_fetch,          patch("src.main.check_expired_urls", return_value=["https://test.io/expired"]) as mock_check,          patch("src.main.sync_expirations", return_value={"expired": 1}) as mock_sync:
         await _check_expired_job()
 
-    mock_check.assert_called_once()
+    mock_fetch.assert_called_once()
+    mock_check.assert_called_once_with(active)
+    assert mock_sync.call_args.args[2] == ["https://test.io/expired"]
+
+
+@pytest.mark.asyncio
+async def test_check_expired_job_skips_when_no_active_urls():
+    with patch("src.main.fetch_active_urls", return_value=[]),          patch("src.main.check_expired_urls") as mock_check:
+        await _check_expired_job()
+    mock_check.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_check_expired_job_survives_backend_error():
+    with patch("src.main.fetch_active_urls", side_effect=httpx.ConnectError("down")),          patch("src.main.sync_expirations") as mock_sync:
+        await _check_expired_job()
+    mock_sync.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_etl_job_runs_sync_and_reconcile_once():
+    from src.main import _etl_job
+    from src.services.etl import PipelineResult
+
+    result = PipelineResult(totals={"Cia de Estágios": 1}, seen_urls={"Cia de Estágios": ["https://u"]})
+    with patch("src.main.run_pipeline", return_value=result),          patch("src.main.sync_to_backend", return_value={}) as mock_sync,          patch("src.main.report_seen_and_reconcile", return_value={}) as mock_rec:
+        await _etl_job()
+
     mock_sync.assert_called_once()
+    mock_rec.assert_called_once()
+    assert mock_rec.call_args.args[2] == result.seen_urls
+
+
+@pytest.mark.asyncio
+async def test_etl_job_skips_when_already_running():
+    from src import main as m
+
+    await m._etl_lock.acquire()
+    try:
+        with patch("src.main.run_pipeline") as mock_run:
+            await m._etl_job()
+        mock_run.assert_not_called()
+    finally:
+        m._etl_lock.release()

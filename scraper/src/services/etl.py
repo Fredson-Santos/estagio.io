@@ -1,4 +1,5 @@
 import logging
+from dataclasses import dataclass, field
 
 from sqlalchemy.future import select
 from src.db.database import AsyncSessionLocal
@@ -8,11 +9,24 @@ from src.scrapers.gupy import run_gupy_scraper, run_gupy_vagaja_scraper
 from src.scrapers.eureca import run_eureca_scraper
 from src.scrapers.ciadeestagios import run_ciadeestagios_scraper
 from src.scrapers.abler import run_abler_scraper
-from src.scrapers.estagios import scrape_secondary_platforms
 from src.services.dedup import is_duplicate
 from src.services.job_validator import validate_job, safe_str, trunc
 
 logger = logging.getLogger(__name__)
+
+# Plataformas cuja coleta traz TODAS as vagas abertas em uma única resposta.
+# Só para elas é seguro fechar no backend as vagas que deixaram de aparecer.
+# Gupy, Eureca e Abler ficam de fora: coleta paginada com limite ou hoje quebrada.
+RECONCILE_HOSTS: dict[str, str] = {
+    "Cia de Estágios": "ciadeestagios.com.br",
+}
+
+
+@dataclass
+class PipelineResult:
+    totals: dict[str, int] = field(default_factory=dict)
+    # URLs válidas vistas na origem nesta execução, por plataforma
+    seen_urls: dict[str, list[str]] = field(default_factory=dict)
 
 
 async def get_or_create_source(session, name: str, base_url: str, source_type: str = "json") -> Source:
@@ -80,6 +94,14 @@ async def _ingest_jobs(
                 source_url=trunc(job_data["source_url"], 1000),
                 source_id=trunc(job_data.get("source_id", ""), 255),
                 posted_at=job_data.get("posted_at"),
+                benefits=job_data.get("benefits"),
+                requirements=job_data.get("requirements"),
+                deadline=job_data.get("deadline"),
+                is_pcd=bool(job_data.get("is_pcd", False)),
+                contract_type=trunc(job_data.get("contract_type"), 50),
+                duration_months=job_data.get("duration_months"),
+                salary_min_cents=job_data.get("salary_min_cents"),
+                salary_max_cents=job_data.get("salary_max_cents"),
                 source_uuid=source.id,
                 synced=False
             )
@@ -91,117 +113,61 @@ async def _ingest_jobs(
     return jobs_added
 
 
-async def run_pipeline():
-    """Pipeline orquestrado:
+def _seen(jobs: list[dict]) -> list[str]:
+    return [j["source_url"] for j in jobs if j.get("source_url")]
 
-    Sequência (mirror do pipeline.py do scraper-api):
-      1. Cia de Estágios
-      2. Eureca (com fetch de detalhes)
-      3. Gupy Jobs (com enriquecimento HTML)
-      4. Gupy Vaga-Já
-      5. Abler (2-tier: token oficial + fallback cookie)
-      6. Plataformas secundárias (Vagas.com.br + SuperEstagios via LLM/CSS)
-      7. LLM Area Matching (pós-pipeline, se AREA_MATCHER_MODE=llm)
+
+async def run_pipeline() -> PipelineResult:
+    """Coleta todas as plataformas e grava as vagas novas no banco local.
+
+    Sequência: Cia de Estágios, Eureca, Gupy, Gupy Vaga-Já, Abler.
+    A sincronização com o backend é feita pelo chamador (main._etl_job).
     """
     logger.info("Iniciando pipeline de extração de vagas...")
-    totals: dict[str, int] = {}
+    result = PipelineResult()
 
     async with AsyncSessionLocal() as session:
-        source_gupy = await get_or_create_gupy_source(session)
-        source_eureca = await get_or_create_eureca_source(session)
-        source_cia = await get_or_create_ciadeestagios_source(session)
-        source_abler = await get_or_create_abler_source(session)
+        sources = {
+            "Cia de Estágios": await get_or_create_ciadeestagios_source(session),
+            "Eureca": await get_or_create_eureca_source(session),
+            "Gupy": await get_or_create_gupy_source(session),
+            "Gupy Vaga-Já": await get_or_create_gupy_source(session),
+            "Abler": await get_or_create_abler_source(session),
+        }
 
-        result = await session.execute(select(ScrapedJob))
-        all_existing = result.scalars().all()
+        existing = (await session.execute(select(ScrapedJob))).scalars().all()
         existing_jobs = [
             {"title": j.title, "company": j.company, "location": j.location, "source_url": j.source_url}
-            for j in all_existing
+            for j in existing
         ]
-        existing_urls: set[str] = {j.source_url for j in all_existing if j.source_url}
+        existing_urls: set[str] = {j.source_url for j in existing if j.source_url}
 
-        from src.services.sync import sync_to_backend
-        from src.config import settings
-
-        # 1. Cia de Estágios
-        logger.info("Buscando vagas na Cia de Estágios...")
-        cia_jobs = await run_ciadeestagios_scraper()
-        logger.info("Encontradas %d vagas válidas na Cia de Estágios.", len(cia_jobs))
-        totals["Cia de Estágios"] = await _ingest_jobs(
-            session, cia_jobs, source_cia, existing_jobs, existing_urls, "Cia de Estágios"
-        )
-
-        # 2. Eureca
-        logger.info("Buscando vagas na Eureca...")
-        eureca_jobs = await run_eureca_scraper(limit=2000)
-        logger.info("Encontradas %d vagas válidas na Eureca.", len(eureca_jobs))
-        totals["Eureca"] = await _ingest_jobs(
-            session, eureca_jobs, source_eureca, existing_jobs, existing_urls, "Eureca"
-        )
-
-        # 3. Gupy
-        logger.info("Buscando vagas na Gupy...")
-        gupy_jobs = await run_gupy_scraper(limit=2000)
-        logger.info("Encontradas %d vagas válidas na Gupy.", len(gupy_jobs))
-        totals["Gupy"] = await _ingest_jobs(
-            session, gupy_jobs, source_gupy, existing_jobs, existing_urls, "Gupy"
-        )
-
-        # 4. Gupy Vaga-Já
-        logger.info("Buscando vagas no Gupy Vaga-Já...")
-        vagaja_jobs = await run_gupy_vagaja_scraper(limit=500)
-        logger.info("Encontradas %d vagas válidas no Gupy Vaga-Já.", len(vagaja_jobs))
-        totals["Gupy Vaga-Já"] = await _ingest_jobs(
-            session, vagaja_jobs, source_gupy, existing_jobs, existing_urls, "Gupy Vaga-Já"
-        )
-
-        # 5. Abler
-        logger.info("Buscando vagas na Abler...")
-        abler_jobs = await run_abler_scraper()
-        logger.info("Encontradas %d vagas válidas na Abler.", len(abler_jobs))
-        totals["Abler"] = await _ingest_jobs(
-            session, abler_jobs, source_abler, existing_jobs, existing_urls, "Abler"
-        )
-
-        # 6. Plataformas secundárias (Vagas.com.br + SuperEstagios)
-        logger.info("Buscando vagas em plataformas secundárias...")
-        sec_results = await scrape_secondary_platforms()
-
-        for platform_name, sec_jobs in sec_results.items():
-            if not sec_jobs:
-                continue
-            logger.info("Encontradas %d vagas na plataforma %s.", len(sec_jobs), platform_name)
-            p_source = await get_or_create_source(
-                session,
-                platform_name,
-                f"https://{platform_name.lower().replace(' ', '')}",
-                source_type="scraper"
-            )
-            totals[platform_name] = await _ingest_jobs(
-                session, sec_jobs, p_source, existing_jobs, existing_urls, platform_name
+        scrapers = [
+            ("Cia de Estágios", run_ciadeestagios_scraper, {}),
+            ("Eureca", run_eureca_scraper, {"limit": 2000}),
+            ("Gupy", run_gupy_scraper, {"limit": 2000}),
+            ("Gupy Vaga-Já", run_gupy_vagaja_scraper, {"limit": 500}),
+            ("Abler", run_abler_scraper, {}),
+        ]
+        for platform, scraper, kwargs in scrapers:
+            logger.info("Buscando vagas em %s...", platform)
+            try:
+                jobs = await scraper(**kwargs)
+            except Exception:
+                logger.exception("Falha no scraper %s", platform)
+                jobs = []
+            logger.info("Encontradas %d vagas válidas em %s.", len(jobs), platform)
+            if not jobs:
+                logger.warning("Plataforma %s não retornou vagas nesta execução.", platform)
+            result.seen_urls[platform] = _seen(jobs)
+            result.totals[platform] = await _ingest_jobs(
+                session, jobs, sources[platform], existing_jobs, existing_urls, platform
             )
 
-        total_added = sum(totals.values())
+        total_added = sum(result.totals.values())
         if total_added > 0:
             await session.commit()
-            logger.info("Sincronizando novas vagas com o Backend...")
-            await sync_to_backend(settings.BACKEND_URL, settings.BACKEND_API_KEY)
 
-        logger.info("Finalizado pipeline ETL. Total de novas vagas adicionadas: %d", total_added)
-        logger.info("Resumo: %s", totals)
-
-    # 7. LLM Area Matching (pós-pipeline, se configurado)
-    from src.config import settings
-    if settings.AREA_MATCHER_MODE.lower() == "llm":
-        logger.info("Executando classificação de áreas via LLM (pós-pipeline)...")
-        try:
-            from src.services.matcher import process_db_area_matching
-            matched = await process_db_area_matching()
-            totals["LLM Matched"] = matched
-            logger.info("LLM area matching: %d vagas reclassificadas.", matched)
-        except Exception:
-            logger.exception("Falha ao executar LLM area matching")
-    else:
-        logger.debug("Area matcher desativado (AREA_MATCHER_MODE != 'llm').")
-
-    return totals
+    logger.info("Finalizado pipeline ETL. Total de novas vagas adicionadas: %d", total_added)
+    logger.info("Resumo: %s", result.totals)
+    return result

@@ -92,3 +92,66 @@ async def test_sync_expirations_sends_correct_payload():
     mock_post.assert_called_once()
     _, kwargs = mock_post.call_args
     assert kwargs["json"] == {"expired_urls": ["https://url1", "https://url2"]}
+
+
+@pytest.mark.asyncio
+async def test_sync_to_backend_sends_source_name(setup_scraper_db):
+    mock_resp = MagicMock()
+    mock_resp.raise_for_status = MagicMock()
+    mock_resp.json.return_value = {"inserted": 1, "duplicated": 0, "errors": []}
+
+    with patch("httpx.AsyncClient.post", return_value=mock_resp) as mock_post:
+        await sync_to_backend("http://backend:8000", "test-key")
+
+    item = mock_post.call_args.kwargs["json"]["items"][0]
+    assert item["source_name"] == "Test"
+
+
+# --- report_seen_and_reconcile --------------------------------------------------
+
+from src.services.sync import report_seen_and_reconcile
+
+
+def _ok(payload: dict):
+    r = MagicMock()
+    r.raise_for_status = MagicMock()
+    r.json.return_value = payload
+    return r
+
+
+@pytest.mark.asyncio
+async def test_reconcile_reports_seen_and_expires_only_platforms_with_jobs():
+    seen = {"Cia de Estágios": ["https://a", "https://b"], "Gupy": [], "Abler": ["https://a"]}
+    hosts = {"Cia de Estágios": "ciadeestagios.com.br", "Gupy": "gupy.io"}
+
+    def fake_post(url, json, headers):
+        return _ok({"updated": len(json["urls"])} if url.endswith("/seen") else {"expired": 7})
+
+    with patch("httpx.AsyncClient.post", side_effect=fake_post) as mock_post:
+        summary = await report_seen_and_reconcile("http://backend:8000/", "k", seen, hosts, 72)
+
+    calls = [(c.args[0], c.kwargs["json"]) for c in mock_post.call_args_list]
+    assert calls[0] == ("http://backend:8000/api/v1/seen", {"urls": ["https://a", "https://b"]})
+    expire_calls = [c for c in calls if c[0].endswith("/expire-stale")]
+    # Gupy veio vazia nesta execução: nunca reconcilia
+    assert expire_calls == [("http://backend:8000/api/v1/expire-stale", {"host": "ciadeestagios.com.br", "older_than_hours": 72})]
+    assert summary == {"seen": 2, "expired": {"Cia de Estágios": 7}}
+
+
+@pytest.mark.asyncio
+async def test_reconcile_chunks_seen_urls():
+    urls = [f"https://u/{i}" for i in range(2500)]
+    with patch("httpx.AsyncClient.post", return_value=_ok({"updated": 1})) as mock_post:
+        await report_seen_and_reconcile("http://b", "k", {"X": urls}, {}, 72)
+    sizes = [len(c.kwargs["json"]["urls"]) for c in mock_post.call_args_list]
+    assert sizes == [1000, 1000, 500]
+
+
+@pytest.mark.asyncio
+async def test_reconcile_stops_on_backend_error():
+    with patch("httpx.AsyncClient.post", side_effect=httpx.ConnectError("down")) as mock_post:
+        summary = await report_seen_and_reconcile(
+            "http://b", "k", {"Cia de Estágios": ["https://a"]}, {"Cia de Estágios": "ciadeestagios.com.br"}, 72
+        )
+    assert "error" in summary
+    assert mock_post.call_count == 1  # não tenta expirar depois de falhar o /seen

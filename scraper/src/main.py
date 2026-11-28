@@ -10,14 +10,18 @@ import logging
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI, Header, HTTPException, status
 from sqlalchemy import delete
-from sqlalchemy.future import select
 import uvicorn
 
 from src.config import settings
 from src.db.database import AsyncSessionLocal, engine, Base
 from src.db.models import ScrapedJob
-from src.services.etl import run_pipeline
-from src.services.sync import sync_to_backend, sync_expirations
+from src.services.etl import RECONCILE_HOSTS, run_pipeline
+from src.services.sync import (
+    fetch_active_urls,
+    report_seen_and_reconcile,
+    sync_expirations,
+    sync_to_backend,
+)
 from src.services.health_check import check_expired_urls
 
 logging.basicConfig(
@@ -32,12 +36,36 @@ async def init_db():
         await conn.run_sync(Base.metadata.create_all)
 
 
+# Impede execuções simultâneas (agendada + /run manual) escrevendo no mesmo SQLite
+_etl_lock = asyncio.Lock()
+# Referências às tasks disparadas, para não serem coletadas pelo GC no meio da execução
+_background_tasks: set[asyncio.Task] = set()
+
+
+def _spawn(coro) -> asyncio.Task:
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    return task
+
+
 async def _etl_job():
-    try:
-        await run_pipeline()
-        await sync_to_backend(settings.BACKEND_URL, settings.BACKEND_API_KEY)
-    except Exception:
-        logger.exception("Falha ao executar o pipeline ETL agendado/disparado")
+    if _etl_lock.locked():
+        logger.warning("Pipeline ETL já em execução; disparo ignorado.")
+        return
+    async with _etl_lock:
+        try:
+            result = await run_pipeline()
+            await sync_to_backend(settings.BACKEND_URL, settings.BACKEND_API_KEY)
+            await report_seen_and_reconcile(
+                settings.BACKEND_URL,
+                settings.BACKEND_API_KEY,
+                result.seen_urls,
+                RECONCILE_HOSTS,
+                settings.STALE_AFTER_HOURS,
+            )
+        except Exception:
+            logger.exception("Falha ao executar o pipeline ETL agendado/disparado")
 
 
 async def _cleanup_job():
@@ -57,19 +85,20 @@ async def _cleanup_job():
 
 
 async def _check_expired_job():
-    """Checa a validade das vagas sincronizadas e envia as expiradas para o backend."""
-    try:
-        async with AsyncSessionLocal() as session:
-            result = await session.execute(
-                select(ScrapedJob.source_url).where(ScrapedJob.synced == True)
-            )
-            urls = result.scalars().all()
-            if not urls:
-                return
+    """Checa na origem todas as vagas ativas do backend e envia as expiradas.
 
-            expired = await check_expired_urls(urls)
-            if expired:
-                await sync_expirations(settings.BACKEND_URL, settings.BACKEND_API_KEY, expired)
+    A lista vem do backend (e não do SQLite local), porque o cleanup apaga do
+    SQLite as vagas com mais de 30 dias, que nunca mais seriam verificadas.
+    """
+    try:
+        urls = await fetch_active_urls(settings.BACKEND_URL, settings.BACKEND_API_KEY)
+        if not urls:
+            return
+        logger.info("Checando expiração de %d vagas ativas...", len(urls))
+        expired = await check_expired_urls(urls)
+        logger.info("Checagem de expiração: %d de %d vagas encerradas na origem.", len(expired), len(urls))
+        if expired:
+            await sync_expirations(settings.BACKEND_URL, settings.BACKEND_API_KEY, expired)
     except Exception:
         logger.exception("Falha ao executar o check_expired_job")
 
@@ -93,7 +122,9 @@ def create_app() -> FastAPI:
         if not x_admin_key or not _hmac.compare_digest(x_admin_key, expected_key):
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Não autorizado")
 
-        asyncio.create_task(_etl_job())
+        if _etl_lock.locked():
+            return {"message": "Pipeline já está em execução", "status": "running"}
+        _spawn(_etl_job())
         return {"message": "Pipeline de scrapers disparado", "status": "triggered"}
 
     return app
@@ -149,7 +180,7 @@ async def main():
 
     # Primeira execução imediata
     logger.info("Executando primeiro pipeline ETL...")
-    asyncio.create_task(_etl_job())
+    _spawn(_etl_job())
 
     try:
         while True:
