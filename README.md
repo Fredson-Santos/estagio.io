@@ -22,7 +22,7 @@ A solução é construída com arquitetura desacoplada em 3 serviços independen
 ## ✨ Principais Funcionalidades
 
 - 🔍 **Busca & Filtros Inteligentes (FTS5)**: Pesquisa textual rápida via SQLite FTS5 por cargo, empresa, palavras-chave, localização e filtros rápidos por modalidade (Remoto, Híbrido, Presencial) e tipo de jornada.
-- 🎯 **Classificação Determinística & LLM por Áreas**: Suporte automatizado às áreas de TI/Software, Dados, Design, Marketing, RH, Finanças, Engenharia, Direito, Negócios e **Programas de Estágio (Multi-Áreas)**.
+- 🎯 **Classificação Determinística por Áreas**: Suporte automatizado às áreas de TI/Software, Dados, Design, Marketing, RH, Finanças, Engenharia, Direito, Negócios e **Programas de Estágio (Multi-Áreas)**.
 - 🚀 **SEO & Métadados Ricos (Schema.org)**: Páginas dinâmicas indexáveis por buscadores utilizando a estrutura formal `JobPosting`.
 - 🔐 **Painel Administrativo Protegido (`/admin/login`)**:
   - Autenticação HMAC via cookies HTTP-Only com proteção contra força bruta (Rate Limit).
@@ -53,7 +53,7 @@ graph TD
 | :--- | :--- |
 | **Frontend** | Astro 5 (Node SSR), Tailwind CSS v4, TypeScript, Vitest |
 | **Backend API** | FastAPI (Python 3.12), SQLite (aiosqlite + WAL + FTS5), Alembic, Pydantic v2 |
-| **Scraper Worker** | Python 3.12, BeautifulSoup, HTTPX, Groq / OpenAI LLM, APScheduler |
+| **Scraper Worker** | Python 3.12, BeautifulSoup, HTTPX, APScheduler |
 | **Taxonomia Core** | `shared/estagio_shared/taxonomy.py` (Enums de Áreas, Modalidades e Status) |
 | **Banco de Dados** | SQLite3 independente no Backend (`backend.db`) e Scraper (`scraper.db`) |
 | **Infraestrutura** | Docker, Docker Compose (3 containers) |
