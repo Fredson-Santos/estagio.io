@@ -2,7 +2,7 @@
 import Layout from '../../layouts/Layout.astro';
 import JobCard from '../../components/JobCard.astro';
 import { formatModality } from '../../utils/modality';
-import { fetchJobs, fetchPlatforms } from '../../lib/api';
+import { fetchJobs, fetchPlatforms, getClientIp } from '../../lib/api';
 import type { Job, JobWithDisplay, PlatformResponse } from '../../lib/types';
 
 export const prerender = false;
@@ -26,6 +26,8 @@ if (searchParams.get('modality')) query.append('modality', searchParams.get('mod
 if (searchParams.get('company'))  query.append('company',  searchParams.get('company') || '');
 if (searchParams.get('platform')) query.append('platform', searchParams.get('platform') || '');
 
+const clientIp = getClientIp(Astro.request);
+
 // Fetch jobs e plataformas em paralelo
 let jobs: JobWithDisplay[] = [];
 let total = 0;
@@ -34,8 +36,8 @@ let platforms: PlatformResponse[] = [];
 
 try {
   const [data, platformList] = await Promise.all([
-    fetchJobs(`/jobs?${query.toString()}&limit=${LIMIT}&skip=${skip}`),
-    fetchPlatforms(),
+    fetchJobs(`/jobs?${query.toString()}&limit=${LIMIT}&skip=${skip}`, clientIp),
+    fetchPlatforms(clientIp),
   ]);
   jobs = data.items.map((job: Job) => ({
     ...job,

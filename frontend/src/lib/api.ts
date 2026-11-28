@@ -16,11 +16,31 @@ export function getAdminApiKey(): string {
 
 const REQUEST_TIMEOUT_MS = 8000;
 
-export async function fetchJobs(path: string): Promise<JobListResponse> {
+/**
+ * IP do visitante, como visto pelo proxy reverso (Traefik define X-Real-Ip).
+ * Sem ele, o backend enxerga todas as requisições do SSR como vindas do
+ * container do frontend e o rate limit vira um limite global.
+ */
+export function getClientIp(request: Request): string | undefined {
+  const realIp = request.headers.get('x-real-ip')?.trim();
+  if (realIp) return realIp;
+  // O último salto do X-Forwarded-For foi adicionado pelo proxy (não é forjável pelo cliente)
+  const forwarded = request.headers.get('x-forwarded-for');
+  const last = forwarded?.split(',').map((ip) => ip.trim()).filter(Boolean).pop();
+  return last || undefined;
+}
+
+function backendHeaders(clientIp?: string): Record<string, string> {
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (clientIp) headers['X-Forwarded-For'] = clientIp;
+  return headers;
+}
+
+export async function fetchJobs(path: string, clientIp?: string): Promise<JobListResponse> {
   const backendUrl = getBackendUrl();
   const url = `${backendUrl}/api/v1${path}`;
   const response = await fetch(url, {
-    headers: { Accept: 'application/json' },
+    headers: backendHeaders(clientIp),
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (!response.ok) {
@@ -29,11 +49,11 @@ export async function fetchJobs(path: string): Promise<JobListResponse> {
   return (await response.json()) as JobListResponse;
 }
 
-export async function fetchJob(id: string): Promise<Job> {
+export async function fetchJob(id: string, clientIp?: string): Promise<Job> {
   const backendUrl = getBackendUrl();
-  const url = `${backendUrl}/api/v1/jobs/${id}`;
+  const url = `${backendUrl}/api/v1/jobs/${encodeURIComponent(id)}`;
   const response = await fetch(url, {
-    headers: { Accept: 'application/json' },
+    headers: backendHeaders(clientIp),
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (!response.ok) {
@@ -42,11 +62,11 @@ export async function fetchJob(id: string): Promise<Job> {
   return (await response.json()) as Job;
 }
 
-export async function fetchPlatforms(): Promise<PlatformResponse[]> {
+export async function fetchPlatforms(clientIp?: string): Promise<PlatformResponse[]> {
   const backendUrl = getBackendUrl();
   const url = `${backendUrl}/api/v1/jobs/platforms`;
   const response = await fetch(url, {
-    headers: { Accept: 'application/json' },
+    headers: backendHeaders(clientIp),
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (!response.ok) return [];

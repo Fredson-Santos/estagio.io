@@ -1,5 +1,5 @@
 import type { APIRoute } from 'astro';
-import { getBackendUrl } from '../../../../lib/api';
+import { getBackendUrl, getClientIp } from '../../../../lib/api';
 
 /**
  * Proxy route: GET /api/v1/jobs/locations
@@ -15,8 +15,12 @@ export const GET: APIRoute = async ({ request }) => {
   const backendPath = `${backendUrl}/api/v1/jobs/locations?q=${encodeURIComponent(q)}&limit=${encodeURIComponent(limit)}`;
 
   try {
+    const clientIp = getClientIp(request);
     const res = await fetch(backendPath, {
-      headers: { Accept: 'application/json' },
+      headers: {
+        Accept: 'application/json',
+        ...(clientIp ? { 'X-Forwarded-For': clientIp } : {}),
+      },
       signal: AbortSignal.timeout(5000),
     });
 

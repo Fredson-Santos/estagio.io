@@ -2,14 +2,14 @@
 import Layout from '../layouts/Layout.astro';
 import JobCard from '../components/JobCard.astro';
 import { formatModality } from '../utils/modality';
-import { fetchJobs } from '../lib/api';
+import { fetchJobs, getClientIp } from '../lib/api';
 import type { JobWithDisplay } from '../lib/types';
 
 let featuredJobs: JobWithDisplay[] = [];
 let backendError = false;
 
 try {
-  const data = await fetchJobs('/jobs?limit=6&featured=true');
+  const data = await fetchJobs('/jobs?limit=6&featured=true', getClientIp(Astro.request));
   featuredJobs = data.items.map((job) => ({
     ...job,
     publishedAt: job.posted_at ? new Date(job.posted_at).toLocaleDateString('pt-BR') : 'Recente',

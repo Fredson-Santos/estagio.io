@@ -6,6 +6,8 @@ const SITE_URL = 'https://estagio.io';
 // O backend limita `limit` a 100 por requisição (jobs.py: le=100).
 const PAGE_SIZE = 100;
 const MAX_JOBS = 5000;
+// Poucas requisições simultâneas: o backend aplica rate limit por IP
+const CONCURRENCY = 4;
 
 const STATIC_PAGES = [
   { path: '/', priority: '1.0', changefreq: 'daily' },
@@ -41,12 +43,15 @@ async function fetchAllJobs(): Promise<Job[]> {
     const skips: number[] = [];
     for (let skip = PAGE_SIZE; skip < total; skip += PAGE_SIZE) skips.push(skip);
 
-    const pages = await Promise.allSettled(
-      skips.map((skip) => fetchJobs(`/jobs?skip=${skip}&limit=${PAGE_SIZE}`))
-    );
-    for (const page of pages) {
-      if (page.status === 'fulfilled') jobs.push(...page.value.items);
-      else console.error('[sitemap] falha ao buscar página de vagas:', page.reason);
+    for (let i = 0; i < skips.length; i += CONCURRENCY) {
+      const batch = skips.slice(i, i + CONCURRENCY);
+      const pages = await Promise.allSettled(
+        batch.map((skip) => fetchJobs(`/jobs?skip=${skip}&limit=${PAGE_SIZE}`))
+      );
+      for (const page of pages) {
+        if (page.status === 'fulfilled') jobs.push(...page.value.items);
+        else console.error('[sitemap] falha ao buscar página de vagas:', page.reason);
+      }
     }
   } catch (err) {
     // Backend offline — retorna apenas páginas estáticas

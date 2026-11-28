@@ -131,6 +131,24 @@ describe('sitemap.xml', () => {
     expect(joined).not.toContain('/vagas/job-100');
   });
 
+  it('limita a 4 requisições simultâneas ao backend', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    mockFetchJobs.mockImplementation(async (path: string) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight -= 1;
+      const skip = Number(new URLSearchParams(path.split('?')[1]).get('skip'));
+      return { items: [{ id: `job-${skip}`, title: 'T', company: 'C', location: 'L' }], total: 1500, skip, limit: 100 } as never;
+    });
+
+    const entries = await buildSitemapEntries();
+    expect(mockFetchJobs).toHaveBeenCalledTimes(15);
+    expect(maxInFlight).toBeLessThanOrEqual(4);
+    expect(entries).toHaveLength(3 + 15);
+  });
+
   it('define cache-control de 1h', async () => {
     mockFetchJobs.mockResolvedValue({ items: [], total: 0, skip: 0, limit: 5000 });
     const response = await GET(createMockContext());
