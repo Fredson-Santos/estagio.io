@@ -3,6 +3,9 @@ import { fetchJobs } from '../lib/api';
 import type { Job } from '../lib/types';
 
 const SITE_URL = 'https://estagio.io';
+// O backend limita `limit` a 100 por requisição (jobs.py: le=100).
+const PAGE_SIZE = 100;
+const MAX_JOBS = 5000;
 
 const STATIC_PAGES = [
   { path: '/', priority: '1.0', changefreq: 'daily' },
@@ -28,6 +31,33 @@ function formatDate(dateStr?: string | null): string {
   }
 }
 
+async function fetchAllJobs(): Promise<Job[]> {
+  const jobs: Job[] = [];
+  try {
+    const first = await fetchJobs(`/jobs?skip=0&limit=${PAGE_SIZE}`);
+    jobs.push(...first.items);
+
+    const total = Math.min(first.total ?? 0, MAX_JOBS);
+    const skips: number[] = [];
+    for (let skip = PAGE_SIZE; skip < total; skip += PAGE_SIZE) skips.push(skip);
+
+    const pages = await Promise.allSettled(
+      skips.map((skip) => fetchJobs(`/jobs?skip=${skip}&limit=${PAGE_SIZE}`))
+    );
+    for (const page of pages) {
+      if (page.status === 'fulfilled') jobs.push(...page.value.items);
+      else console.error('[sitemap] falha ao buscar página de vagas:', page.reason);
+    }
+  } catch (err) {
+    // Backend offline — retorna apenas páginas estáticas
+    console.error('[sitemap] falha ao buscar vagas:', err);
+  }
+
+  // Deduplica caso a ordenação mude entre as páginas
+  const seen = new Set<string>();
+  return jobs.filter((job) => (seen.has(job.id) ? false : (seen.add(job.id), true)));
+}
+
 export async function buildSitemapEntries(): Promise<string[]> {
   const today = new Date().toISOString().split('T')[0];
 
@@ -40,13 +70,7 @@ export async function buildSitemapEntries(): Promise<string[]> {
   </url>`
   );
 
-  let jobs: Job[] = [];
-  try {
-    const data = await fetchJobs('/jobs?limit=5000');
-    jobs = data.items;
-  } catch {
-    // Backend offline — retorna apenas páginas estáticas
-  }
+  const jobs = await fetchAllJobs();
 
   for (const job of jobs) {
     entries.push(`  <url>

@@ -70,6 +70,7 @@ describe('sitemap.xml', () => {
 
   it('retorna apenas URLs estáticas quando backend está offline (fallback)', async () => {
     mockFetchJobs.mockRejectedValue(new Error('Network error'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
 
     const entries = await buildSitemapEntries();
     expect(entries).toHaveLength(3); // Apenas /, /vagas, /sobre
@@ -91,6 +92,43 @@ describe('sitemap.xml', () => {
     const joined = entries.join('\n');
     expect(joined).toContain('test&amp;id');
     expect(joined).not.toContain('test&id');
+  });
+
+  it('pagina em lotes de 100 (limite do backend) até cobrir o total', async () => {
+    const mkJobs = (start: number, n: number) =>
+      Array.from({ length: n }, (_, i) => ({ id: `job-${start + i}`, title: 'T', company: 'C', location: 'L' }));
+    mockFetchJobs.mockImplementation(async (path: string) => {
+      const skip = Number(new URLSearchParams(path.split('?')[1]).get('skip'));
+      const items = skip < 250 ? mkJobs(skip, Math.min(100, 250 - skip)) : [];
+      return { items, total: 250, skip, limit: 100 } as never;
+    });
+
+    const entries = await buildSitemapEntries();
+    expect(mockFetchJobs).toHaveBeenCalledTimes(3);
+    for (const [path] of mockFetchJobs.mock.calls) {
+      expect(path).toContain('limit=100');
+    }
+    expect(entries).toHaveLength(3 + 250);
+    expect(entries.join('\n')).toContain('/vagas/job-249');
+  });
+
+  it('mantém as vagas já obtidas quando uma página falha', async () => {
+    mockFetchJobs.mockImplementation(async (path: string) => {
+      const skip = Number(new URLSearchParams(path.split('?')[1]).get('skip'));
+      if (skip === 100) throw new Error('Backend 500');
+      return {
+        items: [{ id: `job-${skip}`, title: 'T', company: 'C', location: 'L' }],
+        total: 300,
+        skip,
+        limit: 100,
+      } as never;
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const joined = (await buildSitemapEntries()).join('\n');
+    expect(joined).toContain('/vagas/job-0');
+    expect(joined).toContain('/vagas/job-200');
+    expect(joined).not.toContain('/vagas/job-100');
   });
 
   it('define cache-control de 1h', async () => {
