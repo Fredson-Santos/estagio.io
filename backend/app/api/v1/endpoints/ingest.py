@@ -1,6 +1,7 @@
-from datetime import datetime, timezone
+import re
+from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,14 +12,26 @@ from app.db.models import Job, Source
 from app.schemas.ingest import (
     ExpireRequest,
     ExpireResponse,
+    ExpireStaleRequest,
     IngestJobItem,
     IngestRequest,
     IngestResponse,
+    SeenRequest,
+    SeenResponse,
 )
 from app.services.dedup import find_existing_urls
 from estagio_shared.taxonomy import JobArea, JobModality, JobStatus, SourceStatus
 
 router = APIRouter()
+
+# Limite de parâmetros por cláusula IN (seguro para SQLite e PostgreSQL)
+_IN_CHUNK = 500
+_HOST_RE = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+$")
+
+
+def _chunks(items: list[str], size: int = _IN_CHUNK):
+    for i in range(0, len(items), size):
+        yield items[i : i + size]
 
 
 def _validate_enums(item: IngestJobItem) -> str | None:
@@ -110,16 +123,16 @@ async def ingest_jobs(
             duration_months=item.duration_months,
             salary_min_cents=item.salary_min_cents,
             salary_max_cents=item.salary_max_cents,
+            last_seen_at=datetime.now(timezone.utc),
         )
-        db.add(job)
+        # Savepoint por item: uma duplicata (corrida de UNIQUE) não desfaz o lote inteiro
         try:
-            await db.flush()
-            existing_urls.add(item.source_url)
+            async with db.begin_nested():
+                db.add(job)
             inserted += 1
         except IntegrityError:
-            await db.rollback()
             duplicated += 1
-            existing_urls.add(item.source_url)
+        existing_urls.add(item.source_url)
 
     await db.commit()
     return IngestResponse(inserted=inserted, duplicated=duplicated, errors=errors)
@@ -144,3 +157,66 @@ async def expire_jobs(
     )
     await db.commit()
     return ExpireResponse(expired=result.rowcount or 0)
+
+
+@router.post("/seen", response_model=SeenResponse, dependencies=[Depends(verify_admin_key)])
+async def mark_seen(
+    request: SeenRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Registra que as URLs foram vistas na origem na última execução do scraper."""
+    urls = list(dict.fromkeys(request.urls))
+    if not urls:
+        return SeenResponse(updated=0)
+
+    now = datetime.now(timezone.utc)
+    updated = 0
+    for chunk in _chunks(urls):
+        result = await db.execute(
+            update(Job)
+            .where(Job.source_url.in_(chunk), Job.is_active == True)
+            .values(last_seen_at=now)
+        )
+        updated += result.rowcount or 0
+    await db.commit()
+    return SeenResponse(updated=updated)
+
+
+@router.post("/expire-stale", response_model=ExpireResponse, dependencies=[Depends(verify_admin_key)])
+async def expire_stale_jobs(
+    request: ExpireStaleRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Fecha vagas ativas de um host que não são vistas na origem há `older_than_hours`.
+
+    O scraper só deve chamar este endpoint para plataformas cuja coleta foi completa,
+    senão vagas ainda abertas seriam fechadas.
+    """
+    host = request.host.strip().lower()
+    if not _HOST_RE.match(host):
+        raise HTTPException(status_code=422, detail="host inválido")
+
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=request.older_than_hours)
+    # Casa o host exato ou qualquer subdomínio dele (https://app.<host>/...)
+    host_match = Job.source_url.like(f"%://{host}/%") | Job.source_url.like(f"%.{host}/%")
+    stale = (Job.last_seen_at.is_(None)) | (Job.last_seen_at < cutoff)
+
+    result = await db.execute(
+        update(Job)
+        .where(Job.is_active == True, host_match, stale)
+        .values(
+            is_active=False,
+            status=JobStatus.CLOSED,
+            closed_at=datetime.now(timezone.utc),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    await db.commit()
+    return ExpireResponse(expired=result.rowcount or 0)
+
+
+@router.get("/active-urls", response_model=list[str], dependencies=[Depends(verify_admin_key)])
+async def list_active_urls(db: AsyncSession = Depends(get_db)):
+    """URLs de todas as vagas ativas, para a checagem de expiração do scraper."""
+    result = await db.execute(select(Job.source_url).where(Job.is_active == True))
+    return [row[0] for row in result.all()]

@@ -1,4 +1,5 @@
 import re
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,7 +13,7 @@ from app.db.database import get_db
 from app.db.models import Job, JobClick, Source
 from app.schemas.job import JobResponse, PaginatedJobResponse, JobUpdate
 from app.schemas.platform import PlatformResponse
-from estagio_shared.taxonomy import JobArea, JobModality
+from estagio_shared.taxonomy import JobArea, JobModality, JobStatus
 from app.core.rate_limit import limiter
 from app.core.security import verify_admin_key
 
@@ -262,6 +263,8 @@ async def delete_job(
         raise HTTPException(status_code=404, detail="Vaga não encontrada")
 
     job.is_active = False
+    job.status = JobStatus.CLOSED
+    job.closed_at = datetime.now(timezone.utc)
     await db.commit()
 
 

@@ -21,7 +21,6 @@ from estagio_shared.taxonomy import (
     JobModality,
     JobStatus,
     SourceStatus,
-    TrackingStatus,
 )
 
 
@@ -75,12 +74,20 @@ class Job(Base):
     closed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
     salary_min_cents: Mapped[int] = mapped_column(Integer, nullable=True)
     salary_max_cents: Mapped[int] = mapped_column(Integer, nullable=True)
+    # Última vez que o scraper confirmou a vaga na origem (base da expiração)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=True)
 
     search_vector = Column(TSVECTOR().with_variant(Text(), "sqlite", "mysql"))
 
     source_uuid: Mapped[uuid.UUID] = mapped_column(ForeignKey("sources.id"), nullable=False)
     source = relationship("Source", back_populates="jobs")
     clicks = relationship("JobClick", back_populates="job")
+
+    @property
+    def source_name(self) -> str | None:
+        """Nome da Source se ela já foi carregada (joinedload); nunca dispara lazy load."""
+        source = self.__dict__.get("source")
+        return source.name if source is not None else None
 
 
 class JobClick(Base):
@@ -92,38 +99,3 @@ class JobClick(Base):
     referrer: Mapped[str] = mapped_column(String(255), nullable=True)
 
     job = relationship("Job", back_populates="clicks")
-
-
-class User(Base):
-    __tablename__ = "users"
-
-    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
-    hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
-    plan: Mapped[str] = mapped_column(String(20), default="free", nullable=False)
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
-    tracked_jobs = relationship("TrackedJob", back_populates="user", cascade="all, delete-orphan")
-
-
-class TrackedJob(Base):
-    __tablename__ = "tracked_jobs"
-
-    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
-    job_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("jobs.id"), nullable=True)
-    external_url: Mapped[str] = mapped_column(String(1000), nullable=True)
-    external_title: Mapped[str] = mapped_column(String(255), nullable=True)
-    external_company: Mapped[str] = mapped_column(String(255), nullable=True)
-    external_logo: Mapped[str] = mapped_column(String(1000), nullable=True)
-    status: Mapped[TrackingStatus] = mapped_column(
-        SQLEnum(TrackingStatus, name="trackingstatus"),
-        default=TrackingStatus.SAVED,
-        nullable=False,
-    )
-    notes: Mapped[str] = mapped_column(Text, nullable=True)
-    tracked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
-
-    user = relationship("User", back_populates="tracked_jobs")
-    job = relationship("Job")

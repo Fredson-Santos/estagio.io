@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Optional
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class IngestJobItem(BaseModel):
@@ -45,3 +45,17 @@ class ExpireRequest(BaseModel):
 
 class ExpireResponse(BaseModel):
     expired: int
+
+
+class SeenRequest(BaseModel):
+    urls: list[str]
+
+
+class SeenResponse(BaseModel):
+    updated: int
+
+
+class ExpireStaleRequest(BaseModel):
+    host: str
+    # Mínimo de 24h para que uma falha pontual de coleta não feche vagas
+    older_than_hours: int = Field(72, ge=24)
