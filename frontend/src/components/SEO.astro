@@ -5,6 +5,7 @@ interface Props {
   canonical?: string;
   type?: string;
   image?: string;
+  noindex?: boolean;
 }
 
 const SITE_URL = 'https://estagio.io';
@@ -27,12 +28,14 @@ const {
   canonical = buildCanonical(Astro.url),
   type = "website",
   image = DEFAULT_OG_IMAGE,
+  noindex = false,
 } = Astro.props;
 ---
 
 <title>{title}</title>
 <meta name="description" content={description} />
 <link rel="canonical" href={canonical} />
+{noindex && <meta name="robots" content="noindex, follow" />}
 
 <!-- Open Graph -->
 <meta property="og:type" content={type} />

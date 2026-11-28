@@ -50,4 +50,13 @@ describe('SEO Component', () => {
     const html = await renderAt('http://127.0.0.1:4321/sobre');
     expect(html).toContain('<link rel="canonical" href="https://estagio.io/sobre">');
   });
+
+  it('não emite robots por padrão e emite noindex quando pedido', async () => {
+    const container = await AstroContainer.create();
+    const normal = await container.renderToString(SEO, { props: { title: 'T', description: 'D' } });
+    expect(normal).not.toContain('name="robots"');
+
+    const hidden = await container.renderToString(SEO, { props: { title: 'T', description: 'D', noindex: true } });
+    expect(hidden).toContain('<meta name="robots" content="noindex, follow">');
+  });
 });

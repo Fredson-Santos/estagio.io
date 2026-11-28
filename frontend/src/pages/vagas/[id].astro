@@ -4,19 +4,48 @@ import JobPostingSchema from '../../components/JobPostingSchema.astro';
 import { formatModality } from '../../utils/modality';
 import { getAreaLabel } from '../../utils/areas';
 import { getPlatformName } from '../../utils/platform';
-import { fetchJob } from '../../lib/api';
-import type { JobWithDisplay } from '../../lib/types';
+import { fetchJob, getClientIp } from '../../lib/api';
+import type { Job, JobWithDisplay } from '../../lib/types';
+import { formatJobDescription } from '../../utils/formatDescription';
+import { sanitizeHtml } from '../../utils/sanitize';
 
 export const prerender = false;
 
 const { id } = Astro.params;
 
 let job: (JobWithDisplay & { platformName: string }) | null = null;
-let jobNotFound = false;
+
+// ok: vaga ativa · closed: encerrada (410) · not_found: inexistente (404) · error: backend indisponível (503)
+type PageState = 'ok' | 'closed' | 'not_found' | 'error';
+type UnavailableState = Exclude<PageState, 'ok'>;
+let state: PageState = 'ok';
+let data: Job | null = null;
 
 try {
-  const data = await fetchJob(id as string);
+  data = await fetchJob(id as string, getClientIp(Astro.request));
+} catch (e) {
+  const status = Number((e as Error).message.replace('Backend ', ''));
+  // 422 = id que não é UUID (validação do FastAPI): para o visitante, é vaga inexistente
+  if (status === 404 || status === 422) {
+    state = 'not_found';
+  } else {
+    console.error('Erro ao buscar detalhes da vaga', e);
+    state = 'error';
+  }
+}
 
+if (data && data.is_active === false) state = 'closed';
+
+if (state === 'not_found') {
+  Astro.response.status = 404;
+} else if (state === 'closed') {
+  Astro.response.status = 410;
+} else if (state === 'error') {
+  Astro.response.status = 503;
+  Astro.response.headers.set('Retry-After', '120');
+}
+
+if (state === 'ok' && data) {
   const postedAt = data.posted_at ? new Date(data.posted_at) : null;
   const now = new Date();
   let postedLabel = 'Recente';
@@ -47,29 +76,43 @@ try {
     datePosted: data.posted_at || new Date().toISOString(),
     platformName,
   };
-} catch (e) {
-  const err = e as Error;
-  if (err.message === 'Backend 404') {
-    jobNotFound = true;
-  } else {
-    console.error('Erro ao buscar detalhes da vaga', e);
-    jobNotFound = true;
-  }
 }
 
-if (jobNotFound || !job) {
-  return Astro.redirect('/404', 302);
-}
+// Descrição sanitizada: exibida na página e usada no JSON-LD (o Google exige o mesmo conteúdo visível)
+const descriptionHtml = job ? sanitizeHtml(formatJobDescription(job.description || '')) : '';
 
+const UNAVAILABLE: Record<UnavailableState, { title: string; heading: string; text: string; icon: string }> = {
+  closed: {
+    title: data ? `Vaga encerrada: ${data.title} - ${data.company} | estagio.io` : 'Vaga encerrada | estagio.io',
+    heading: 'Esta vaga foi encerrada',
+    text: data
+      ? `A vaga "${data.title}" na ${data.company} não está mais recebendo candidaturas.`
+      : 'Esta vaga não está mais recebendo candidaturas.',
+    icon: 'event_busy',
+  },
+  not_found: {
+    title: 'Vaga não encontrada | estagio.io',
+    heading: 'Vaga não encontrada',
+    text: 'A vaga que você procura não existe ou mudou de endereço.',
+    icon: 'search_off',
+  },
+  error: {
+    title: 'Vaga temporariamente indisponível | estagio.io',
+    heading: 'Não foi possível carregar a vaga',
+    text: 'Nosso servidor está instável no momento. Tente novamente em alguns minutos.',
+    icon: 'cloud_off',
+  },
+};
+const unavailable = state === 'ok' ? null : UNAVAILABLE[state];
 
-const schemaData = {
+const schemaData = job && {
   title: job.title,
-  description: job.description,
+  description: descriptionHtml || job.description,
   datePosted: job.datePosted,
   employmentType: 'INTERN' as const,
   hiringOrganization: {
     name: job.company,
-    logo: job.logo || 'https://via.placeholder.com/150',
+    logo: job.logo,
   },
   jobLocation: {
     addressLocality: job.location,
@@ -82,9 +125,28 @@ const vagasUrl = `/vagas${currentQuery ? `?${currentQuery}` : ''}`;
 ---
 
 <Layout
-  title={`${job.title} - ${job.company} | estagio.io`}
-  description={`Vaga de estágio: ${job.title} na ${job.company}. ${job.location}. Candidate-se agora no estagio.io.`}
+  title={job ? `${job.title} - ${job.company} | estagio.io` : unavailable!.title}
+  description={job
+    ? `Vaga de estágio: ${job.title} na ${job.company}. ${job.location}. Candidate-se agora no estagio.io.`
+    : unavailable!.text}
+  noindex={!job}
 >
+  {unavailable && (
+    <div class="pt-32 pb-16 px-gutter" data-job-state={state}>
+      <div class="max-w-xl mx-auto w-full text-center bg-surface-container-lowest rounded-xl border border-outline-variant p-8 shadow-sm">
+        <span class="material-symbols-outlined text-[48px] text-primary">{unavailable.icon}</span>
+        <h1 class="font-headline-lg text-headline-lg text-on-surface mt-4 mb-3">{unavailable.heading}</h1>
+        <p class="font-body-md text-body-md text-on-surface-variant mb-6">{unavailable.text}</p>
+        <a href="/vagas" class="inline-flex items-center justify-center gap-2 px-6 py-3 bg-primary text-on-primary rounded-xl font-medium hover:brightness-110 transition-all">
+          <span class="material-symbols-outlined text-[20px]">search</span>
+          Ver vagas abertas
+        </a>
+      </div>
+    </div>
+  )}
+
+  {job && schemaData && (
+  <Fragment>
   <JobPostingSchema {...schemaData} />
 
   <div class="pt-24 pb-16 px-gutter">
@@ -221,6 +283,17 @@ const vagasUrl = `/vagas${currentQuery ? `?${currentQuery}` : ''}`;
         </div>
       </section>
 
+      <!-- Descrição da vaga -->
+      {descriptionHtml && (
+        <section class="bg-surface-container-lowest rounded-xl border border-outline-variant p-5 sm:p-6 md:p-8 shadow-sm job-desc-card" aria-labelledby="job-description-title">
+          <h2 id="job-description-title" class="text-headline-sm font-headline-sm text-on-surface mb-4 flex items-center gap-2">
+            <span class="material-symbols-outlined text-[22px] text-primary">description</span>
+            Descrição da vaga
+          </h2>
+          <div class="text-on-surface-variant font-body-md text-body-md leading-relaxed description-content" set:html={descriptionHtml} />
+        </section>
+      )}
+
     </div>
   </div>
 
@@ -267,6 +340,8 @@ const vagasUrl = `/vagas${currentQuery ? `?${currentQuery}` : ''}`;
       </div>
     </div>
   </div>
+  </Fragment>
+  )}
 </Layout>
 
 <style>

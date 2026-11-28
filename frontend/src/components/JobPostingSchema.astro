@@ -74,4 +74,5 @@ const schema = {
 };
 ---
 
-<script type="application/ld+json" is:inline set:html={JSON.stringify(schema)} />
+{/* Escapa "<" para que "</script>" vindo da descrição (conteúdo de terceiros) não feche a tag */}
+<script type="application/ld+json" is:inline set:html={JSON.stringify(schema).replace(/</g, '\\u003c')} />
