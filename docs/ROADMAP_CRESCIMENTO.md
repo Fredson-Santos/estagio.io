@@ -11,7 +11,7 @@ Ponto de partida, pelo Search Console e pelo banco de produção (28/11/2026):
 - 2.728 cliques e 53 mil impressões em 90 dias, com +217% nos últimos 28 dias.
 - 4.571 vagas ativas, das quais cerca de 4.000 provavelmente já estão encerradas na origem.
 - Entre 0 e 16 vagas novas por execução do ETL, que roda a cada 6h.
-- O sitemap tinha só 3 URLs, e o canonical incluía `?page=` e `utm_*` (já corrigidos localmente, falta commit e deploy).
+- O sitemap tinha só 3 URLs, e o canonical incluía `?page=` e `utm_*` (corrigidos e commitados em 28/11/2026).
 
 A ordem das fases segue o impacto: primeiro parar de perder tráfego, depois converter melhor quem chega, depois criar novas portas de entrada.
 
@@ -27,17 +27,19 @@ As Fases 0, 1 e 2 seguem em sequência. A Fase 3 roda em paralelo a partir da Fa
 
 ## Fase 0: arrumar a base (1–2 semanas)
 
-Estes problemas já prejudicam o tráfego atual e reduzem o efeito de tudo que vier depois.
+Implementada e enviada para `dev` e `main` em 28/11/2026. Falta confirmar o deploy em produção e reenviar o sitemap no Search Console.
 
-- [ ] **Expiração das vagas.** Cada scraper informa as URLs vistas e o backend grava `last_seen_at`. Vaga ausente por 2 ou 3 execuções é fechada. Vaga fechada responde 410 ou mostra "vaga encerrada" com vagas parecidas e `noindex`.
-- [ ] **XSS no JSON-LD.** Escapar `<` em `JobPostingSchema.astro` (`replace(/</g, '\\u003c')`).
-- [ ] **Descrição visível na página da vaga**, sanitizada. Hoje ela só existe no JSON-LD, o que viola a política de dados estruturados do Google.
-- [ ] **Ingest com savepoint** (`begin_nested`) para uma duplicata não desfazer o lote inteiro.
-- [ ] **Repassar todos os campos** no ETL e no sync: `deadline`, `benefits`, `requirements`, `is_pcd`, `contract_type`, `duration_months`, `salary_*`, `source_name`.
-- [ ] **Rate limit pelo IP real** e sitemap sem dezenas de chamadas paralelas. Depois, commit e deploy das correções de sitemap e canonical e reenvio do sitemap no Search Console.
-- [ ] **Status HTTP corretos:** 404/410 para vaga inexistente ou encerrada, 503 para erro do backend, no lugar do redirect 302 para `/404`.
-- [ ] **Remover código morto:** extractor e matcher LLM, plataformas secundárias quebradas, tabelas `users` e `tracked_jobs`, configs não usadas.
-- [ ] **Higiene:** corrigir a migration `0002_pg.py` duplicada e trocar os defaults `changeme` do compose por variáveis obrigatórias.
+- [x] **Expiração das vagas.** Backend grava `last_seen_at` e o scraper reconcilia a Cia de Estágios (vaga ausente por 72h é fechada). A checagem diária cobre todas as vagas ativas do backend e lê o `job.status` das páginas da Gupy (`frozen` = encerrada). Vaga fechada responde 410 com `noindex`.
+- [x] **XSS no JSON-LD.** `<` escapado em `JobPostingSchema.astro`.
+- [x] **Descrição visível na página da vaga**, sanitizada, e a mesma usada no JSON-LD.
+- [x] **Ingest com savepoint** (`begin_nested`).
+- [x] **Repassar todos os campos** no ETL e no sync, incluindo `source_name`.
+- [x] **Rate limit pelo IP real** do visitante e sitemap com no máximo 4 requisições simultâneas. Correções de sitemap e canonical commitadas.
+- [x] **Status HTTP corretos:** 404 (vaga inexistente ou id inválido), 410 (encerrada) e 503 com `Retry-After` (backend fora).
+- [x] **Remover código morto:** extractor e matcher LLM, plataformas secundárias, tabelas `users` e `tracked_jobs`, configs de LLM.
+- [x] **Higiene:** migration `0002_pg.py` corrigida e `ADMIN_*` obrigatórias no compose. Os defaults do Postgres no compose continuam como estavam.
+- [ ] **Validar o deploy:** migration `0004` aplicada, primeira reconciliação da Cia (cerca de 750 vagas fechadas) e checagem das 03:30.
+- [ ] **Reenviar o sitemap** no Search Console após o deploy.
 
 **Métrica:** percentual de vagas ativas que ainda estão abertas na origem e erros no relatório de Vagas do Search Console.
 
@@ -74,12 +76,14 @@ Mais vagas novas por dia significam mais páginas indexadas e mais presença no 
 
 **Refatoração:**
 
+- [ ] **Urgente: consertar Gupy e Eureca.** A API do portal da Gupy responde 404 e a da Eureca passou a exigir login (401). As duas retornam 0 vagas em todas as execuções. Hoje só Cia de Estágios e Abler trazem vagas.
+- [ ] Abler: a coleta para em 10 páginas (500 vagas). Ler até a última página para poder reconciliar a plataforma.
 - [ ] Interface única `fetch → parse → validate` e um registro de scrapers; o `etl.py` só percorre o registro.
-- [ ] Métricas por fonte em cada execução (brutas, válidas, novas, erros) e alerta quando uma fonte vem zerada.
+- [ ] Métricas por fonte em cada execução (brutas, válidas, novas, erros) e alerta quando uma fonte vem zerada. Hoje o ETL só registra um aviso no log.
 - [ ] Concorrência limitada por fonte (`Semaphore`) e enriquecimento só das URLs novas.
 - [ ] Dedup fuzzy mais restrito (só dentro da mesma fonte ou com limiar maior).
-- [ ] Checagem de expiração sem tratar 403 como vaga encerrada.
-- [ ] Trava contra execuções paralelas do ETL e um único `sync_to_backend` por execução.
+- [x] Checagem de expiração sem tratar 403 como vaga encerrada.
+- [x] Trava contra execuções paralelas do ETL e um único `sync_to_backend` por execução. Falha de um scraper não interrompe os demais.
 - [ ] Testes com fixtures de respostas reais para cada scraper.
 
 **Fontes candidatas** (conferir termos de uso e `robots.txt` antes de cada uma):
