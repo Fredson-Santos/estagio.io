@@ -7,11 +7,12 @@
 import Layout from '../../layouts/Layout.astro';
 import JobListItem from '../../components/JobListItem.astro';
 import Icon from '../../components/Icon.astro';
-import { fetchFacets, fetchJobs, getClientIp } from '../../lib/api';
+import { fetchCourseFacets, fetchFacets, fetchJobs, getClientIp } from '../../lib/api';
 import type { Job } from '../../lib/types';
 import {
   MIN_JOBS,
   REMOTE_SLUG,
+  areaFilter,
   buildLandingIndex,
   landingPath,
   resolveLanding,
@@ -38,7 +39,15 @@ const clientIp = getClientIp(Astro.request);
 let index: LandingIndex | null = null;
 let backendError = false;
 try {
-  index = buildLandingIndex(await fetchFacets(clientIp));
+  const [facets, courseFacets] = await Promise.all([
+    fetchFacets(clientIp),
+    // Sem as facetas de curso, as páginas de área e cidade continuam funcionando
+    fetchCourseFacets(clientIp).catch((e) => {
+      console.error('Erro ao buscar facetas de curso', e);
+      return [];
+    }),
+  ]);
+  index = buildLandingIndex(facets, courseFacets);
 } catch (e) {
   console.error('Erro ao buscar facetas das landing pages', e);
   backendError = true;
@@ -60,7 +69,7 @@ const city: CityPage | null = target && 'city' in target ? target.city : null;
 const remote = target?.kind === 'remote' || target?.kind === 'area-remote';
 
 function heading(t: LandingTarget | null): string {
-  if (!t) return 'Vagas de estágio por área e cidade';
+  if (!t) return 'Vagas de estágio por área, curso e cidade';
   switch (t.kind) {
     case 'area': return `Vagas de estágio em ${t.area.name}`;
     case 'city': return `Vagas de estágio em ${t.city.city}, ${t.city.uf}`;
@@ -70,15 +79,18 @@ function heading(t: LandingTarget | null): string {
   }
 }
 
+// "em desenvolvimento, suporte..." (área) ou "para estudantes de Pedagogia" (curso)
+const subject = (a: AreaPage) => (a.kind === 'course' ? `para estudantes de ${a.name}` : `em ${a.topics}`);
+
 function intro(t: LandingTarget | null): string {
   const sources = 'reunidas da Gupy, Cia de Estágios, Eureca, Abler e outras plataformas';
-  if (!t) return `Escolha uma área ou cidade para ver as vagas de estágio abertas, ${sources}.`;
+  if (!t) return `Escolha uma área, curso ou cidade para ver as vagas de estágio abertas, ${sources}.`;
   switch (t.kind) {
-    case 'area': return `Vagas de estágio em ${t.area.topics}, em todo o Brasil, ${sources}.`;
+    case 'area': return `Vagas de estágio ${subject(t.area)}, em todo o Brasil, ${sources}.`;
     case 'city': return `Vagas de estágio em ${t.city.city} (${t.city.uf}) em todas as áreas, ${sources}.`;
     case 'remote': return `Vagas de estágio 100% remotas, para fazer de qualquer cidade, ${sources}.`;
-    case 'area-city': return `Vagas de estágio em ${t.area.topics} em ${t.city.city} (${t.city.uf}), ${sources}.`;
-    case 'area-remote': return `Vagas de estágio remoto em ${t.area.topics}, ${sources}.`;
+    case 'area-city': return `Vagas de estágio ${subject(t.area)} em ${t.city.city} (${t.city.uf}), ${sources}.`;
+    case 'area-remote': return `Vagas de estágio remoto ${subject(t.area)}, ${sources}.`;
   }
 }
 
@@ -93,7 +105,7 @@ let jobs: Job[] = [];
 let total = 0;
 if (target) {
   const query = new URLSearchParams({ limit: String(PAGE_SIZE), skip: String((currentPage - 1) * PAGE_SIZE) });
-  if (area) query.set('area', area.area);
+  if (area) query.set(...areaFilter(area));
   if (city) query.set('location', city.location);
   if (remote) query.set('modality', 'REMOTE');
   else if (activeModality) query.set('modality', activeModality);
@@ -128,6 +140,7 @@ const comboCount = (a: AreaPage, second: string) => index?.combos.get(`${a.slug}
 if (index) {
   if (!target) {
     groups.push({ title: 'Por área', links: index.areas.map((a) => ({ href: landingPath(a), label: a.name, count: a.count })) });
+    groups.push({ title: 'Por curso', links: index.courses.map((a) => ({ href: landingPath(a), label: a.name, count: a.count })) });
     groups.push({
       title: 'Por cidade',
       links: [
@@ -146,18 +159,21 @@ if (index) {
       title: target.kind === 'area' ? `Estágio em ${area.name} por cidade` : `Estágio em ${area.name} em outras cidades`,
       links: [...remoteLink, ...others.sort((a, b) => b.count - a.count).slice(0, 16)],
     });
+    // Páginas do mesmo tipo: outras áreas para área, outros cursos para curso
+    const siblings = area.kind === 'course' ? index.courses : index.areas;
+    const siblingsLabel = area.kind === 'course' ? 'Outros cursos' : 'Outras áreas';
     if (city) {
       groups.push({
-        title: `Outras áreas em ${city.city}`,
-        links: index.areas
+        title: `${siblingsLabel} em ${city.city}`,
+        links: siblings
           .filter((a) => a.slug !== area.slug && comboCount(a, city.slug) >= MIN_JOBS)
           .map((a) => ({ href: landingPath(a, city), label: a.name, count: comboCount(a, city.slug) })),
       });
     }
     if (target.kind === 'area-remote') {
       groups.push({
-        title: 'Estágio remoto em outras áreas',
-        links: index.areas
+        title: `Estágio remoto: ${siblingsLabel.toLowerCase()}`,
+        links: siblings
           .filter((a) => a.slug !== area.slug && comboCount(a, REMOTE_SLUG) >= MIN_JOBS)
           .map((a) => ({ href: landingPath(a, 'remote'), label: a.name, count: comboCount(a, REMOTE_SLUG) })),
       });
@@ -166,6 +182,12 @@ if (index) {
     groups.push({
       title: `Estágio em ${city.city} por área`,
       links: index.areas
+        .filter((a) => comboCount(a, city.slug) >= MIN_JOBS)
+        .map((a) => ({ href: landingPath(a, city), label: a.name, count: comboCount(a, city.slug) })),
+    });
+    groups.push({
+      title: `Estágio em ${city.city} por curso`,
+      links: index.courses
         .filter((a) => comboCount(a, city.slug) >= MIN_JOBS)
         .map((a) => ({ href: landingPath(a, city), label: a.name, count: comboCount(a, city.slug) })),
     });
@@ -180,6 +202,12 @@ if (index) {
     groups.push({
       title: 'Estágio remoto por área',
       links: index.areas
+        .filter((a) => comboCount(a, REMOTE_SLUG) >= MIN_JOBS)
+        .map((a) => ({ href: landingPath(a, 'remote'), label: a.name, count: comboCount(a, REMOTE_SLUG) })),
+    });
+    groups.push({
+      title: 'Estágio remoto por curso',
+      links: index.courses
         .filter((a) => comboCount(a, REMOTE_SLUG) >= MIN_JOBS)
         .map((a) => ({ href: landingPath(a, 'remote'), label: a.name, count: comboCount(a, REMOTE_SLUG) })),
     });
@@ -214,7 +242,7 @@ const title = notFound || backendError
   ? `${h1} | estagio.io`
   : target
     ? `${h1}: ${countLabel}${pageSuffix} | estagio.io`
-    : 'Vagas de estágio por área e cidade | estagio.io';
+    : 'Vagas de estágio por área, curso e cidade | estagio.io';
 const description = notFound
   ? 'Não há vagas suficientes para esta busca. Veja as vagas de estágio por área e cidade.'
   : `${intro(target)}${target ? ` ${countLabel} agora.` : ''}`;

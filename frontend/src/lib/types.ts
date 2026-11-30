@@ -76,3 +76,11 @@ export interface JobFacetsResponse {
   items: JobFacet[];
   total: number;
 }
+
+export interface CourseFacet {
+  course: string;
+  name: string;
+  location: string | null;
+  modality: string;
+  count: number;
+}

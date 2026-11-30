@@ -4,11 +4,13 @@ import LandingPage from './[...slug].astro';
 
 vi.mock('../../lib/api', () => ({
   fetchFacets: vi.fn(),
+  fetchCourseFacets: vi.fn(() => Promise.resolve([])),
   fetchJobs: vi.fn(),
   getClientIp: vi.fn(() => '203.0.113.7'),
 }));
 
-import { fetchFacets, fetchJobs } from '../../lib/api';
+import { fetchCourseFacets, fetchFacets, fetchJobs } from '../../lib/api';
+const mockCourses = vi.mocked(fetchCourseFacets);
 const mockFacets = vi.mocked(fetchFacets);
 const mockJobs = vi.mocked(fetchJobs);
 
@@ -94,6 +96,21 @@ describe('Landing pages /estagio', () => {
     expect(html).toContain('href="/estagio/ti?modalidade=HYBRID"');
     expect(html).toContain('href="/estagio/ti?modalidade=HYBRID&amp;page=3"');
     expect(html).toContain('<title>Vagas de estágio em TI: 45 vagas abertas - página 2 | estagio.io</title>');
+  });
+
+  it('curso filtra por course e usa texto de curso', async () => {
+    mockCourses.mockResolvedValueOnce([
+      { course: 'pedagogia', name: 'Pedagogia', location: 'São Paulo, SP', modality: 'ONSITE', count: 12 },
+    ] as never);
+    const { response, html } = await render('/estagio/pedagogia/sao-paulo-sp', 12);
+
+    expect(response.status).toBe(200);
+    const query = mockJobs.mock.calls[0][0];
+    expect(query).toContain('course=pedagogia');
+    expect(query).not.toContain('area=');
+    expect(html).toMatch(/<h1[^>]*>Estágio em Pedagogia em São Paulo<\/h1>/);
+    expect(html).toContain('para estudantes de Pedagogia');
+    expect(html).toContain('href="/estagio/pedagogia"');
   });
 
   it('hub lista áreas e cidades sem buscar vagas', async () => {

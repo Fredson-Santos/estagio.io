@@ -5,7 +5,7 @@
  * As páginas existem só quando há vagas suficientes (MIN_JOBS), para o Google não ver
  * páginas finas. Tudo sai das facetas do backend (contagem por área, local e modalidade).
  */
-import type { JobFacet } from './types';
+import type { CourseFacet, JobFacet } from './types';
 import { parseLocation } from '../utils/location';
 
 export const MIN_JOBS = 5;
@@ -50,21 +50,30 @@ export interface CityPage {
 
 export interface AreaPage {
   slug: string;
+  /** Área (TI_SOFTWARE) ou curso (pedagogia), conforme `kind` */
   area: string;
+  kind: 'area' | 'course';
   name: string;
   topics: string;
   count: number;
 }
 
+/** Parâmetro do backend que filtra a página: ?area=TI_SOFTWARE ou ?course=pedagogia */
+export function areaFilter(page: AreaPage): [string, string] {
+  return page.kind === 'course' ? ['course', page.area] : ['area', page.area];
+}
+
 export interface LandingIndex {
   areas: AreaPage[];
+  /** Cursos (/estagio/pedagogia): buscas como "estágio pedagogia" que as áreas não cobrem */
+  courses: AreaPage[];
   cities: CityPage[];
   remoteCount: number;
   /** Contagens por combinação: "ti/sao-paulo-sp", "ti/remoto" */
   combos: Map<string, number>;
 }
 
-export function buildLandingIndex(facets: JobFacet[]): LandingIndex {
+export function buildLandingIndex(facets: JobFacet[], courseFacets: CourseFacet[] = []): LandingIndex {
   const areaCounts = new Map<string, number>();
   // Por slug de cidade: contagem e a grafia mais comum ("São Paulo" e "Sao Paulo" são a mesma página)
   const cityCounts = new Map<string, { city: string; uf: string; count: number; spellings: Map<string, number> }>();
@@ -92,9 +101,32 @@ export function buildLandingIndex(facets: JobFacet[]): LandingIndex {
     if (areaPage) add(combos, `${areaPage.slug}/${slug}`, f.count);
   }
 
-  const areas = [...areaCounts]
+  const areas: AreaPage[] = [...areaCounts]
     .filter(([, count]) => count >= MIN_JOBS)
-    .map(([area, count]) => ({ ...AREA_PAGES[area], area, count }))
+    .map(([area, count]) => ({ ...AREA_PAGES[area], area, kind: 'area' as const, count }))
+    .sort((a, b) => b.count - a.count);
+
+  // Cursos: contam só nas próprias páginas e combinações (as vagas já estão nas contagens de cidade)
+  const courseCounts = new Map<string, { name: string; count: number }>();
+  for (const f of courseFacets) {
+    if (AREA_BY_SLUG.has(f.course)) continue; // slug de área tem prioridade
+    const entry = courseCounts.get(f.course) ?? { name: f.name, count: 0 };
+    entry.count += f.count;
+    courseCounts.set(f.course, entry);
+    if (f.modality === 'REMOTE') add(combos, `${f.course}/${REMOTE_SLUG}`, f.count);
+    const parsed = parseLocation(f.location);
+    if (parsed) add(combos, `${f.course}/${citySlug(parsed.city, parsed.uf)}`, f.count);
+  }
+  const courses: AreaPage[] = [...courseCounts]
+    .filter(([, c]) => c.count >= MIN_JOBS)
+    .map(([slug, c]) => ({
+      slug,
+      area: slug,
+      kind: 'course' as const,
+      name: c.name,
+      topics: `vagas para estudantes de ${c.name}`,
+      count: c.count,
+    }))
     .sort((a, b) => b.count - a.count);
 
   const cities = [...cityCounts]
@@ -107,7 +139,7 @@ export function buildLandingIndex(facets: JobFacet[]): LandingIndex {
 
   for (const [key, count] of combos) if (count < MIN_JOBS) combos.delete(key);
 
-  return { areas, cities, remoteCount, combos };
+  return { areas, courses, cities, remoteCount, combos };
 }
 
 export type LandingTarget =
@@ -122,10 +154,13 @@ export function resolveLanding(index: LandingIndex, segments: string[]): Landing
   const [first, second, ...rest] = segments;
   if (!first || rest.length) return null;
 
-  const area = AREA_BY_SLUG.has(first) ? index.areas.find((a) => a.slug === first) : undefined;
+  const area = AREA_BY_SLUG.has(first)
+    ? index.areas.find((a) => a.slug === first)
+    : index.courses.find((c) => c.slug === first);
 
   if (!second) {
     if (AREA_BY_SLUG.has(first)) return area ? { kind: 'area', area } : null;
+    if (area) return { kind: 'area', area };
     if (first === REMOTE_SLUG) return index.remoteCount >= MIN_JOBS ? { kind: 'remote' } : null;
     const city = index.cities.find((c) => c.slug === first);
     return city ? { kind: 'city', city } : null;
@@ -150,13 +185,14 @@ export function allLandingPaths(index: LandingIndex): string[] {
   // Sem nenhuma página, o hub /estagio ficaria vazio: fora do sitemap
   if (!index.areas.length && !index.cities.length && index.remoteCount < MIN_JOBS) return [];
   const paths = ['/estagio'];
-  for (const a of index.areas) paths.push(`/estagio/${a.slug}`);
+  const pages = [...index.areas, ...index.courses];
+  for (const a of pages) paths.push(`/estagio/${a.slug}`);
   for (const c of index.cities) paths.push(`/estagio/${c.slug}`);
   if (index.remoteCount >= MIN_JOBS) paths.push(`/estagio/${REMOTE_SLUG}`);
   for (const key of index.combos.keys()) {
     const [areaSlug, second] = key.split('/');
     // Combinação só vale se a área e a cidade também têm página própria
-    if (!index.areas.some((a) => a.slug === areaSlug)) continue;
+    if (!pages.some((a) => a.slug === areaSlug)) continue;
     if (second !== REMOTE_SLUG && !index.cities.some((c) => c.slug === second)) continue;
     paths.push(`/estagio/${key}`);
   }

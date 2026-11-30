@@ -1,4 +1,4 @@
-import type { AdminStats, Job, JobFacet, JobFacetsResponse, JobListResponse, PlatformResponse } from './types';
+import type { AdminStats, CourseFacet, Job, JobFacet, JobFacetsResponse, JobListResponse, PlatformResponse } from './types';
 
 export function getBackendUrl(): string {
   if (typeof process !== 'undefined' && process.env && process.env.BACKEND_URL) {
@@ -104,6 +104,20 @@ export async function fetchFacets(clientIp?: string): Promise<JobFacet[]> {
   return data.items;
 }
 
+let courseFacetsCache: { at: number; items: CourseFacet[] } | null = null;
+
+/** Vagas ativas por curso, local e modalidade (landing pages /estagio/<curso>). */
+export async function fetchCourseFacets(clientIp?: string): Promise<CourseFacet[]> {
+  if (courseFacetsCache && Date.now() - courseFacetsCache.at < FACETS_TTL_MS) return courseFacetsCache.items;
+  const response = await backendGet(`${getBackendUrl()}/api/v1/jobs/course-facets`, backendHeaders(clientIp));
+  if (!response.ok) {
+    throw new Error(`Backend ${response.status}`);
+  }
+  const items = (await response.json()) as CourseFacet[];
+  courseFacetsCache = { at: Date.now(), items };
+  return items;
+}
+
 let companiesCache: { at: number; items: { company: string; count: number }[] } | null = null;
 
 /** Vagas ativas por empresa (base das páginas /empresa/<slug>). */
@@ -122,6 +136,7 @@ export async function fetchCompanies(clientIp?: string): Promise<{ company: stri
 export function clearFacetsCache(): void {
   facetsCache = null;
   companiesCache = null;
+  courseFacetsCache = null;
 }
 
 export async function fetchPlatforms(clientIp?: string): Promise<PlatformResponse[]> {

@@ -1,5 +1,5 @@
 import type { APIRoute } from 'astro';
-import { fetchCompanies, fetchFacets, fetchSitemapJobs, type SitemapJob } from '../lib/api';
+import { fetchCompanies, fetchCourseFacets, fetchFacets, fetchSitemapJobs, type SitemapJob } from '../lib/api';
 import { buildCompanyIndex, companyPath } from '../lib/companies';
 import { allLandingPaths, buildLandingIndex } from '../lib/landing';
 import { jobPath } from '../lib/jobUrl';
@@ -54,7 +54,8 @@ export async function buildSitemapEntries(): Promise<string[]> {
 
   // Landing pages por área, cidade e modalidade (só as que têm vagas suficientes)
   try {
-    const landingPaths = allLandingPaths(buildLandingIndex(await fetchFacets()));
+    const [facets, courseFacets] = await Promise.all([fetchFacets(), fetchCourseFacets().catch(() => [])]);
+    const landingPaths = allLandingPaths(buildLandingIndex(facets, courseFacets));
     for (const path of landingPaths) {
       entries.push(`  <url>
     <loc>${escapeXml(SITE_URL + path)}</loc>

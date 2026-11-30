@@ -4,6 +4,7 @@ import { buildSitemapEntries, GET } from './sitemap.xml';
 vi.mock('../lib/api', () => ({
   fetchSitemapJobs: vi.fn(),
   fetchFacets: vi.fn(() => Promise.resolve([])),
+  fetchCourseFacets: vi.fn(() => Promise.resolve([])),
   fetchCompanies: vi.fn(() => Promise.resolve([])),
 }));
 

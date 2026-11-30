@@ -83,3 +83,32 @@ describe('allLandingPaths', () => {
     expect(allLandingPaths(buildLandingIndex([]))).toEqual([]);
   });
 });
+
+describe('cursos', () => {
+  const COURSES = [
+    { course: 'pedagogia', name: 'Pedagogia', location: 'São Paulo, SP', modality: 'ONSITE', count: 6 },
+    { course: 'pedagogia', name: 'Pedagogia', location: 'Remoto', modality: 'REMOTE', count: 5 },
+    { course: 'enfermagem', name: 'Enfermagem', location: 'Recife, PE', modality: 'ONSITE', count: 3 },
+  ];
+  const index = buildLandingIndex(FACETS, COURSES);
+
+  it('cria página de curso com o mínimo de vagas, sem mexer nas contagens de cidade', () => {
+    expect(index.courses.map((c) => [c.slug, c.kind, c.count])).toEqual([['pedagogia', 'course', 11]]);
+    expect(index.cities.find((c) => c.slug === 'sao-paulo-sp')!.count).toBe(50);
+  });
+
+  it('resolve curso, curso + cidade e curso + remoto', () => {
+    expect(resolveLanding(index, ['pedagogia'])?.kind).toBe('area');
+    expect(resolveLanding(index, ['pedagogia', 'sao-paulo-sp'])?.kind).toBe('area-city');
+    expect(resolveLanding(index, ['pedagogia', 'remoto'])?.kind).toBe('area-remote');
+    expect(resolveLanding(index, ['enfermagem'])).toBeNull();
+  });
+
+  it('entra no sitemap', () => {
+    const paths = allLandingPaths(index);
+    expect(paths).toContain('/estagio/pedagogia');
+    expect(paths).toContain('/estagio/pedagogia/sao-paulo-sp');
+    expect(paths).toContain('/estagio/pedagogia/remoto');
+    expect(paths).not.toContain('/estagio/enfermagem');
+  });
+});
