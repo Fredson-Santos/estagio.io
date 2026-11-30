@@ -72,13 +72,20 @@ export async function fetchJob(id: string, clientIp?: string): Promise<Job> {
   return (await response.json()) as Job;
 }
 
-/** Id e data de todas as vagas ativas, em uma requisição (sitemap). */
-export async function fetchSitemapJobs(): Promise<{ id: string; posted_at: string | null }[]> {
+export interface SitemapJob {
+  id: string;
+  title?: string | null;
+  company?: string | null;
+  posted_at: string | null;
+}
+
+/** Id, título, empresa e data de todas as vagas ativas, em uma requisição (sitemap). */
+export async function fetchSitemapJobs(): Promise<SitemapJob[]> {
   const response = await backendGet(`${getBackendUrl()}/api/v1/jobs/sitemap`, backendHeaders());
   if (!response.ok) {
     throw new Error(`Backend ${response.status}`);
   }
-  return (await response.json()) as { id: string; posted_at: string | null }[];
+  return (await response.json()) as SitemapJob[];
 }
 
 // Facetas mudam só a cada coleta (6h): cache curto em memória evita uma consulta por página

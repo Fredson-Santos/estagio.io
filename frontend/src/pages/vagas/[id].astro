@@ -14,6 +14,7 @@ import { fetchFacets, fetchJob, fetchJobs, getClientIp } from '../../lib/api';
 import { AREA_PAGES, REMOTE_SLUG, buildLandingIndex, citySlug, resolveLanding, type LandingIndex } from '../../lib/landing';
 import type { Job } from '../../lib/types';
 import { formatJobDescription } from '../../utils/formatDescription';
+import { jobIdFromParam, jobParam } from '../../lib/jobUrl';
 import { sanitizeHtml } from '../../utils/sanitize';
 
 export const prerender = false;
@@ -25,6 +26,8 @@ const GENERIC_AREAS = new Set(['OUTROS', 'PROGRAMA_ESTAGIO']);
 const LONG_DESCRIPTION_CHARS = 700;
 
 const { id } = Astro.params;
+// URL: /vagas/<slug>-<uuid>; a vaga é buscada só pelo UUID do fim
+const jobId = jobIdFromParam(id as string);
 const clientIp = getClientIp(Astro.request);
 
 // ok: vaga ativa · closed: encerrada (410) · not_found: inexistente (404) · error: backend indisponível (503)
@@ -34,7 +37,7 @@ let state: PageState = 'ok';
 let data: Job | null = null;
 
 try {
-  data = await fetchJob(id as string, clientIp);
+  data = await fetchJob(jobId, clientIp);
 } catch (e) {
   const status = Number((e as Error).message.replace('Backend ', ''));
   // 422 = id que não é UUID (validação do FastAPI): para o visitante, é vaga inexistente
@@ -47,6 +50,14 @@ try {
 }
 
 if (data && data.is_active === false) state = 'closed';
+
+// URL antiga (/vagas/<uuid>) ou slug desatualizado: 301 para a URL atual, mantendo a query
+if (data) {
+  const canonicalParam = jobParam(data);
+  if (id !== canonicalParam) {
+    return Astro.redirect(`/vagas/${canonicalParam}${Astro.url.search}`, 301);
+  }
+}
 
 if (state === 'not_found') {
   Astro.response.status = 404;

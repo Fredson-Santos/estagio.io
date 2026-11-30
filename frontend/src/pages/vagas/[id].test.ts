@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { experimental_AstroContainer as AstroContainer } from "astro/container";
 import JobDetailPage from "./[id].astro";
+import { jobParam, jobPath } from "../../lib/jobUrl";
+
+const ID = "16759109-5fba-4c84-8263-e6dd04585539";
 
 vi.mock("../../lib/api", () => ({
   fetchJob: vi.fn(),
@@ -15,7 +18,7 @@ const mockFetchJob = vi.mocked(fetchJob);
 const mockFetchJobs = vi.mocked(fetchJobs);
 
 const BASE_JOB = {
-  id: "job-abc-123",
+  id: ID,
   title: "Estágio em Desenvolvimento de Software",
   company: "Tech Start",
   location: "São Paulo, SP",
@@ -32,17 +35,18 @@ const BASE_JOB = {
 };
 
 const SIMILAR = [
-  { ...BASE_JOB, id: "job-abc-123", title: "A própria vaga" },
+  { ...BASE_JOB, title: "A própria vaga" },
   { ...BASE_JOB, id: "sim-1", title: "Estágio em Front-end", company: "Nuvem Sistemas" },
   { ...BASE_JOB, id: "sim-2", title: "Estágio em Back-end", company: "Banco Horizonte" },
 ];
 
-async function render(job: Record<string, unknown> = BASE_JOB, similar: unknown[] = SIMILAR) {
+async function render(job: Record<string, unknown> = BASE_JOB, similar: unknown[] = SIMILAR, url?: string) {
   mockFetchJob.mockResolvedValue(job as never);
   mockFetchJobs.mockResolvedValue({ items: similar, total: similar.length, skip: 0, limit: 7 } as never);
   const container = await AstroContainer.create();
   const response = await container.renderToResponse(JobDetailPage, {
-    params: { id: "job-abc-123" },
+    params: { id: jobParam(job as never) },
+    ...(url ? { request: new Request(url) } : {}),
   });
   return { response, html: await response.text() };
 }
@@ -78,7 +82,7 @@ describe("Vagas [id] Page", () => {
 
   it("forwards the visitor IP to the backend", async () => {
     await render();
-    expect(mockFetchJob).toHaveBeenCalledWith("job-abc-123", "203.0.113.7");
+    expect(mockFetchJob).toHaveBeenCalledWith(ID, "203.0.113.7");
     expect(mockFetchJobs).toHaveBeenCalledWith(expect.any(String), "203.0.113.7");
   });
 
@@ -144,9 +148,9 @@ describe("Vagas [id] Page", () => {
     expect(firstCall).toContain("area=TI_SOFTWARE");
     expect(firstCall).toContain("location=S%C3%A3o+Paulo%2C+SP");
     expect(html).toContain("Vagas parecidas em São Paulo");
-    expect(html).toContain('href="/vagas/sim-1"');
-    expect(html).toContain('href="/vagas/sim-2"');
-    expect(html).not.toContain('href="/vagas/job-abc-123"');
+    expect(html).toContain(`href="${jobPath(SIMILAR[1])}"`);
+    expect(html).toContain(`href="${jobPath(SIMILAR[2])}"`);
+    expect(html).not.toContain(`href="${jobPath(SIMILAR[0])}"`);
     expect(html).toContain("Ver todas as vagas de TI &amp; Software em São Paulo");
   });
 
@@ -163,7 +167,7 @@ describe("Vagas [id] Page", () => {
     mockFetchJobs.mockRejectedValue(new Error("Backend 500"));
     vi.spyOn(console, "error").mockImplementation(() => {});
     const container = await AstroContainer.create();
-    const response = await container.renderToResponse(JobDetailPage, { params: { id: "job-abc-123" } });
+    const response = await container.renderToResponse(JobDetailPage, { params: { id: jobParam(BASE_JOB) } });
 
     expect(response.status).toBe(200);
     expect(await response.text()).not.toContain('id="similar-title"');
@@ -256,7 +260,7 @@ describe("Vagas [id] Page", () => {
     expect(schema.baseSalary.value.value).toBe(2200);
     expect(schema.baseSalary.value.unitText).toBe("MONTH");
     expect(schema.validThrough).toBe("2026-12-15T23:59:00Z");
-    expect(schema.identifier.value).toBe("job-abc-123");
+    expect(schema.identifier.value).toBe(ID);
     expect(schema.directApply).toBe(false);
     expect(schema.hiringOrganization.logo).toBe("https://exemplo.com/logo.png");
     expect(html).toContain("até 15/12");
@@ -302,7 +306,31 @@ describe("Vagas [id] Page", () => {
     expect(html).not.toContain('id="save-tracker-btn"');
     expect(html).not.toContain('id="mobile-apply-bar"');
     expect(html).toContain("Vagas abertas parecidas");
-    expect(html).toContain('href="/vagas/sim-1"');
+    expect(html).toContain(`href="${jobPath(SIMILAR[1])}"`);
+  });
+
+  it.each([
+    ["old UUID-only URL", ID],
+    ["outdated slug", `titulo-antigo-${ID}`],
+  ])("redirects the %s to the current slug with 301, keeping the query", async (_label, param) => {
+    mockFetchJob.mockResolvedValue(BASE_JOB as never);
+    mockFetchJobs.mockResolvedValue({ items: [], total: 0, skip: 0, limit: 7 } as never);
+    const container = await AstroContainer.create();
+    const response = await container.renderToResponse(JobDetailPage, {
+      params: { id: param },
+      request: new Request(`https://estagio.io/vagas/${param}?page=2`),
+    });
+
+    expect(mockFetchJob).toHaveBeenCalledWith(ID, "203.0.113.7");
+    expect(response.status).toBe(301);
+    expect(response.headers.get("Location")).toBe(
+      `/vagas/estagio-em-desenvolvimento-de-software-tech-start-${ID}?page=2`,
+    );
+  });
+
+  it("serves the current slug URL without redirect", async () => {
+    const { response } = await render();
+    expect(response.status).toBe(200);
   });
 
   it("returns 404 when the job does not exist", async () => {

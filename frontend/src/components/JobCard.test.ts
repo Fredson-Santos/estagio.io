@@ -24,7 +24,7 @@ describe('JobCard Component', () => {
     expect(html).toContain('São Paulo, SP');
     expect(html).toContain('Remoto');
     expect(html).toContain('R$ 2.500/mês');
-    expect(html).toContain('/vagas/job-123-abc');
+    expect(html).toContain('href="/vagas/estagio-em-engenharia-de-software-techcorp-brasil-job-123-abc"');
     expect(html).toContain('Novo');
     // Valida que não contém elementos button aninhados
     expect(html).not.toContain('<button');

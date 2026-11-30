@@ -1,6 +1,7 @@
 import type { APIRoute } from 'astro';
-import { fetchFacets, fetchSitemapJobs } from '../lib/api';
+import { fetchFacets, fetchSitemapJobs, type SitemapJob } from '../lib/api';
 import { allLandingPaths, buildLandingIndex } from '../lib/landing';
+import { jobPath } from '../lib/jobUrl';
 
 const SITE_URL = 'https://estagio.io';
 const STATIC_PAGES = [
@@ -28,7 +29,7 @@ function formatDate(dateStr?: string | null): string {
 }
 
 // Uma requisição só (GET /jobs/sitemap): paginar /jobs estourava o rate limit do IP do frontend
-async function fetchAllJobs(): Promise<{ id: string; posted_at: string | null }[]> {
+async function fetchAllJobs(): Promise<SitemapJob[]> {
   try {
     return await fetchSitemapJobs();
   } catch (err) {
@@ -69,7 +70,7 @@ export async function buildSitemapEntries(): Promise<string[]> {
 
   for (const job of jobs) {
     entries.push(`  <url>
-    <loc>${escapeXml(`${SITE_URL}/vagas/${job.id}`)}</loc>
+    <loc>${escapeXml(`${SITE_URL}${jobPath(job)}`)}</loc>
     <lastmod>${formatDate(job.posted_at)}</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.7</priority>

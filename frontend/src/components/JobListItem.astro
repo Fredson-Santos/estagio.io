@@ -4,6 +4,7 @@
  * Toda a área é um link; ícones em SVG, sem depender da fonte Material Symbols.
  */
 import type { Job } from '../lib/types';
+import { jobPath } from '../lib/jobUrl';
 import { formatModality } from '../utils/modality';
 import { displayLocation } from '../utils/location';
 import { formatSalary, parseSalary, salaryFromCents } from '../utils/salary';
@@ -20,7 +21,7 @@ const salary = formatSalary(salaryFromCents(job.salary_min_cents, job.salary_max
 ---
 
 <a
-  href={`/vagas/${job.id}`}
+  href={jobPath(job)}
   class="flex gap-3 p-3.5 min-w-0 bg-surface-container-lowest border border-outline-variant rounded-xl hover:border-primary/50 transition-colors"
   data-similar-job
 >
