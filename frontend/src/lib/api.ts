@@ -104,9 +104,24 @@ export async function fetchFacets(clientIp?: string): Promise<JobFacet[]> {
   return data.items;
 }
 
+let companiesCache: { at: number; items: { company: string; count: number }[] } | null = null;
+
+/** Vagas ativas por empresa (base das páginas /empresa/<slug>). */
+export async function fetchCompanies(clientIp?: string): Promise<{ company: string; count: number }[]> {
+  if (companiesCache && Date.now() - companiesCache.at < FACETS_TTL_MS) return companiesCache.items;
+  const response = await backendGet(`${getBackendUrl()}/api/v1/jobs/companies`, backendHeaders(clientIp));
+  if (!response.ok) {
+    throw new Error(`Backend ${response.status}`);
+  }
+  const items = (await response.json()) as { company: string; count: number }[];
+  companiesCache = { at: Date.now(), items };
+  return items;
+}
+
 /** Só para testes */
 export function clearFacetsCache(): void {
   facetsCache = null;
+  companiesCache = null;
 }
 
 export async function fetchPlatforms(clientIp?: string): Promise<PlatformResponse[]> {

@@ -10,7 +10,8 @@ import { getPlatformName } from '../../utils/platform';
 import { displayLocation, parseLocation } from '../../utils/location';
 import { formatSalary, parseSalary, salaryFromCents } from '../../utils/salary';
 import { postedLabel, shortDate } from '../../utils/date';
-import { fetchFacets, fetchJob, fetchJobs, getClientIp } from '../../lib/api';
+import { fetchCompanies, fetchFacets, fetchJob, fetchJobs, getClientIp } from '../../lib/api';
+import { buildCompanyIndex, companyPath, companySlug } from '../../lib/companies';
 import { AREA_PAGES, REMOTE_SLUG, buildLandingIndex, citySlug, resolveLanding, type LandingIndex } from '../../lib/landing';
 import type { Job } from '../../lib/types';
 import { formatJobDescription } from '../../utils/formatDescription';
@@ -123,6 +124,17 @@ if (data && (state === 'ok' || state === 'closed')) {
     console.error('Erro ao buscar facetas', e);
   }
 }
+// Página da empresa (/empresa/<slug>), quando ela tem vagas suficientes
+let companyHref: string | null = null;
+if (data && state === 'ok') {
+  try {
+    const slug = companySlug(data.company);
+    if (buildCompanyIndex(await fetchCompanies(clientIp)).has(slug)) companyHref = companyPath(slug);
+  } catch (e) {
+    console.error('Erro ao buscar empresas', e);
+  }
+}
+
 function landingHref(areaKey: string | null, second: 'city' | 'remote' | null): string | null {
   if (!landingIndex) return null;
   const segments: string[] = [];
@@ -382,7 +394,11 @@ const breadcrumbSchema = {
 
         <div>
           <h1 class="text-[22px] sm:text-[28px] leading-tight font-bold tracking-tight text-on-surface text-balance">{job.title}</h1>
-          <p class="mt-1.5 text-[15px] font-semibold text-on-surface-variant">{job.company}</p>
+          <p class="mt-1.5 text-[15px] font-semibold text-on-surface-variant">
+            {companyHref
+              ? <a href={companyHref} class="underline decoration-outline-variant underline-offset-4 hover:text-primary hover:decoration-primary" data-company-link>{job.company}</a>
+              : job.company}
+          </p>
         </div>
 
         <dl class="grid grid-cols-2 gap-2">

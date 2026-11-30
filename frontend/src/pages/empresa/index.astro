@@ -1,0 +1,80 @@
+---
+/** Índice /empresa: todas as empresas com página, em ordem alfabética (ajuda o Google a chegar em cada uma). */
+import Layout from '../../layouts/Layout.astro';
+import Icon from '../../components/Icon.astro';
+import { fetchCompanies, getClientIp } from '../../lib/api';
+import { buildCompanyIndex, companyPath, type CompanyPage } from '../../lib/companies';
+
+export const prerender = false;
+
+let companies: CompanyPage[] = [];
+let backendError = false;
+try {
+  companies = [...buildCompanyIndex(await fetchCompanies(getClientIp(Astro.request))).values()].sort((a, b) =>
+    a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }),
+  );
+} catch (e) {
+  console.error('Erro ao carregar empresas', e);
+  backendError = true;
+  Astro.response.status = 503;
+  Astro.response.headers.set('Retry-After', '120');
+}
+
+// Agrupa pela inicial (A, B, C… e "#" para números e símbolos)
+const groups = new Map<string, CompanyPage[]>();
+for (const c of companies) {
+  const first = c.name.normalize('NFD').replace(/[̀-ͯ]/g, '').charAt(0).toUpperCase();
+  const key = /[A-Z]/.test(first) ? first : '#';
+  groups.set(key, [...(groups.get(key) ?? []), c]);
+}
+const letters = [...groups.keys()].sort((a, b) => (a === '#' ? 1 : b === '#' ? -1 : a.localeCompare(b)));
+const totalJobs = companies.reduce((sum, c) => sum + c.count, 0);
+---
+
+<Layout
+  title={`Empresas com vagas de estágio abertas${companies.length ? ` (${companies.length})` : ''} | estagio.io`}
+  description={`${companies.length} empresas com ${totalJobs} vagas de estágio abertas agora. Veja as vagas de cada empresa no estagio.io.`}
+  noindex={backendError}
+  iconFont={false}
+>
+  <div class="pt-20 sm:pt-24 pb-12 px-gutter">
+    <div class="max-w-3xl mx-auto w-full flex flex-col gap-5">
+      <header class="flex flex-col gap-2">
+        <h1 class="text-[26px] sm:text-[32px] leading-tight font-bold tracking-tight text-on-surface">Empresas com vagas de estágio</h1>
+        <p class="text-[15px] leading-relaxed text-on-surface-variant max-w-prose">
+          {backendError
+            ? 'Não foi possível carregar as empresas. Tente novamente em alguns minutos.'
+            : `${companies.length} empresas com ${totalJobs} vagas de estágio abertas agora.`}
+        </p>
+      </header>
+
+      {letters.length > 0 && (
+        <nav aria-label="Letras" class="flex flex-wrap gap-1.5">
+          {letters.map((l) => (
+            <a href={`#letra-${l === '#' ? 'outros' : l}`} class="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-outline-variant bg-surface-container-lowest text-sm font-semibold text-on-surface hover:border-primary/50">{l}</a>
+          ))}
+        </nav>
+      )}
+
+      {letters.map((l) => (
+        <section id={`letra-${l === '#' ? 'outros' : l}`} class="flex flex-col gap-2 scroll-mt-24">
+          <h2 class="text-lg font-bold text-on-surface">{l}</h2>
+          <ul class="grid sm:grid-cols-2 gap-x-6 gap-y-1">
+            {groups.get(l)!.map((c) => (
+              <li>
+                <a href={companyPath(c.slug)} class="flex items-center justify-between gap-3 min-h-10 py-1 text-[15px] text-on-surface hover:text-primary">
+                  <span class="truncate">{c.name}</span>
+                  <span class="flex-shrink-0 text-xs text-on-surface-variant">{c.count} {c.count === 1 ? 'vaga' : 'vagas'}</span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+
+      {backendError && (
+        <a href="/vagas" class="self-start inline-flex items-center gap-2 min-h-12 px-6 bg-primary text-on-primary rounded-xl font-semibold"><Icon name="search" /> Ver vagas</a>
+      )}
+    </div>
+  </div>
+</Layout>

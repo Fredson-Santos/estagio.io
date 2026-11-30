@@ -1,5 +1,6 @@
 import type { APIRoute } from 'astro';
-import { fetchFacets, fetchSitemapJobs, type SitemapJob } from '../lib/api';
+import { fetchCompanies, fetchFacets, fetchSitemapJobs, type SitemapJob } from '../lib/api';
+import { buildCompanyIndex, companyPath } from '../lib/companies';
 import { allLandingPaths, buildLandingIndex } from '../lib/landing';
 import { jobPath } from '../lib/jobUrl';
 
@@ -64,6 +65,22 @@ export async function buildSitemapEntries(): Promise<string[]> {
     }
   } catch (err) {
     console.error('[sitemap] falha ao buscar facetas:', err);
+  }
+
+  // Páginas por empresa (as buscas por empresa são a maior parte das impressões)
+  try {
+    const companies = [...buildCompanyIndex(await fetchCompanies()).values()];
+    const paths = companies.length ? ['/empresa', ...companies.map((c) => companyPath(c.slug))] : [];
+    for (const path of paths) {
+      entries.push(`  <url>
+    <loc>${escapeXml(SITE_URL + path)}</loc>
+    <lastmod>${today}</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>${path === '/empresa' ? '0.8' : '0.7'}</priority>
+  </url>`);
+    }
+  } catch (err) {
+    console.error('[sitemap] falha ao buscar empresas:', err);
   }
 
   const jobs = await fetchAllJobs();

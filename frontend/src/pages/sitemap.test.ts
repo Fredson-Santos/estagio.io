@@ -4,9 +4,11 @@ import { buildSitemapEntries, GET } from './sitemap.xml';
 vi.mock('../lib/api', () => ({
   fetchSitemapJobs: vi.fn(),
   fetchFacets: vi.fn(() => Promise.resolve([])),
+  fetchCompanies: vi.fn(() => Promise.resolve([])),
 }));
 
-import { fetchFacets, fetchSitemapJobs } from '../lib/api';
+import { fetchCompanies, fetchFacets, fetchSitemapJobs } from '../lib/api';
+const mockFetchCompanies = vi.mocked(fetchCompanies);
 const mockFetchJobs = vi.mocked(fetchSitemapJobs);
 const mockFetchFacets = vi.mocked(fetchFacets);
 
@@ -81,5 +83,16 @@ describe('sitemap.xml', () => {
     expect(xml).toContain('<loc>https://estagio.io/estagio/ti/sao-paulo-sp</loc>');
     expect(xml).not.toContain('/estagio/direito');
     expect(xml).not.toContain('recife');
+  });
+
+  it('inclui o índice e as páginas de empresas com 2+ vagas', async () => {
+    mockFetchCompanies.mockResolvedValueOnce([
+      { company: 'PIRELLI PNEUS LTDA', count: 4 },
+      { company: 'ACME', count: 1 },
+    ]);
+    const xml = (await buildSitemapEntries()).join('\n');
+    expect(xml).toContain('<loc>https://estagio.io/empresa</loc>');
+    expect(xml).toContain('<loc>https://estagio.io/empresa/pirelli-pneus</loc>');
+    expect(xml).not.toContain('/empresa/acme');
   });
 });

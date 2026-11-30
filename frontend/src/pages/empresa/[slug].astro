@@ -1,0 +1,180 @@
+---
+/**
+ * Página da empresa: /empresa/pirelli-pneus. Responde buscas como "pirelli vagas" e
+ * "estágio mercedes benz", a maior parte das impressões no Search Console.
+ * Existe com MIN_COMPANY_JOBS vagas ativas; abaixo disso, 404 (a página da vaga já atende).
+ */
+import Layout from '../../layouts/Layout.astro';
+import JobListItem from '../../components/JobListItem.astro';
+import Icon from '../../components/Icon.astro';
+import { fetchCompanies, fetchFacets, fetchJobs, getClientIp } from '../../lib/api';
+import type { Job } from '../../lib/types';
+import { buildCompanyIndex, type CompanyPage } from '../../lib/companies';
+import { buildLandingIndex, citySlug, landingPath, type CityPage } from '../../lib/landing';
+import { parseLocation } from '../../utils/location';
+import { getPlatformName } from '../../utils/platform';
+
+export const prerender = false;
+
+const SITE_URL = 'https://estagio.io';
+const PAGE_SIZE = 20;
+
+const slug = Astro.params.slug ?? '';
+const clientIp = getClientIp(Astro.request);
+const requestedPage = Number.parseInt(Astro.url.searchParams.get('page') || '1', 10);
+const currentPage = Number.isFinite(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+
+let company: CompanyPage | undefined;
+let jobs: Job[] = [];
+let total = 0;
+let backendError = false;
+let cityLinks: { href: string; label: string }[] = [];
+
+try {
+  company = buildCompanyIndex(await fetchCompanies(clientIp)).get(slug);
+  if (company) {
+    const query = new URLSearchParams({ limit: String(PAGE_SIZE), skip: String((currentPage - 1) * PAGE_SIZE) });
+    for (const name of company.spellings) query.append('company', name);
+    const res = await fetchJobs(`/jobs?${query}`, clientIp);
+    jobs = res.items;
+    total = res.total;
+  }
+} catch (e) {
+  console.error('Erro ao carregar a página da empresa', e);
+  backendError = true;
+}
+
+// Cidades onde a empresa contrata, com link para a landing da cidade quando ela existe
+if (company && jobs.length) {
+  try {
+    const index = buildLandingIndex(await fetchFacets(clientIp));
+    const seen = new Set<string>();
+    for (const job of jobs) {
+      const parsed = parseLocation(job.location);
+      if (!parsed) continue;
+      const city: CityPage | undefined = index.cities.find((c) => c.slug === citySlug(parsed.city, parsed.uf));
+      if (city && !seen.has(city.slug)) {
+        seen.add(city.slug);
+        cityLinks.push({ href: landingPath(null, city), label: `Estágio em ${city.city}` });
+      }
+    }
+  } catch {
+    // Links de cidade são um extra; a página segue sem eles
+  }
+}
+
+const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+const notFound = !backendError && (!company || currentPage > totalPages);
+if (backendError) {
+  Astro.response.status = 503;
+  Astro.response.headers.set('Retry-After', '120');
+} else if (notFound) {
+  Astro.response.status = 404;
+}
+
+const name = company?.name ?? '';
+const countLabel = `${total} ${total === 1 ? 'vaga de estágio aberta' : 'vagas de estágio abertas'}`;
+const platforms = [...new Set(jobs.map((j) => getPlatformName(j.source_url, j.source_name)).filter(Boolean))];
+const places = [...new Set(jobs.map((j) => j.location).filter((l): l is string => !!l && !!parseLocation(l)))].slice(0, 3);
+const intro = company
+  ? `Vagas de estágio e programas de estágio da ${name}${places.length ? ` em ${places.join(', ')}` : ''}, reunidas${platforms.length ? ` da ${platforms.slice(0, 3).join(', ')}` : ''}. A candidatura é feita no site de recrutamento da empresa.`
+  : '';
+const pageSuffix = currentPage > 1 ? ` - página ${currentPage}` : '';
+const title = notFound
+  ? 'Empresa não encontrada | estagio.io'
+  : backendError
+    ? 'Não foi possível carregar as vagas | estagio.io'
+    : `${name}: ${countLabel}${pageSuffix} | estagio.io`;
+const description = notFound
+  ? 'Esta empresa não tem vagas de estágio abertas no momento. Veja as empresas com vagas.'
+  : `${name}: ${countLabel}. ${intro}`;
+
+function pageUrl(page: number): string {
+  return `${Astro.url.pathname}${page > 1 ? `?page=${page}` : ''}`;
+}
+
+const crumbs = [
+  { label: 'Início', href: '/' },
+  { label: 'Empresas', href: '/empresa' },
+  ...(company ? [{ label: name, href: `/empresa/${company.slug}` }] : []),
+];
+const breadcrumbSchema = {
+  '@context': 'https://schema.org',
+  '@type': 'BreadcrumbList',
+  itemListElement: crumbs.map((c, i) => ({ '@type': 'ListItem', position: i + 1, name: c.label, item: `${SITE_URL}${c.href}` })),
+};
+---
+
+<Layout title={title} description={description} noindex={notFound || backendError} iconFont={false}>
+  {company && !notFound && !backendError && (
+    <script type="application/ld+json" is:inline set:html={JSON.stringify(breadcrumbSchema).replace(/</g, '\\u003c')} />
+  )}
+
+  <div class="pt-20 sm:pt-24 pb-12 px-gutter">
+    <div class="max-w-3xl mx-auto w-full flex flex-col gap-5">
+      <nav aria-label="Breadcrumb" class="-mx-1 overflow-x-auto whitespace-nowrap text-body-sm font-body-sm text-on-surface-variant [scrollbar-width:none]">
+        <ol class="flex items-center gap-0.5">
+          {crumbs.map((c, i) => (
+            <li class="flex items-center gap-0.5">
+              {i > 0 && <Icon name="chevron-right" size={16} class="text-outline" />}
+              {i === crumbs.length - 1 && company
+                ? <span aria-current="page" class="inline-flex items-center min-h-9 px-1 text-on-surface font-medium">{c.label}</span>
+                : <a href={c.href} class="inline-flex items-center min-h-9 px-1 transition-colors hover:text-primary">{c.label}</a>}
+            </li>
+          ))}
+        </ol>
+      </nav>
+
+      <header class="flex flex-col gap-2">
+        <h1 class="text-[26px] sm:text-[32px] leading-tight font-bold tracking-tight text-on-surface text-balance">
+          {notFound ? 'Empresa sem vagas abertas' : backendError ? 'Não foi possível carregar as vagas' : `${name}: vagas de estágio`}
+        </h1>
+        {company && !notFound && !backendError && (
+          <p class="text-sm font-semibold text-on-surface">{countLabel}</p>
+        )}
+        <p class="text-[15px] leading-relaxed text-on-surface-variant max-w-prose">
+          {notFound
+            ? 'Esta empresa não tem vagas de estágio abertas no momento.'
+            : backendError
+              ? 'Tente novamente em alguns minutos.'
+              : intro}
+        </p>
+      </header>
+
+      {notFound && (
+        <a href="/empresa" class="self-start inline-flex items-center gap-2 min-h-12 px-6 bg-primary text-on-primary rounded-xl font-semibold">
+          <Icon name="building" /> Ver empresas com vagas
+        </a>
+      )}
+
+      {company && !notFound && !backendError && (
+        <div class="grid gap-2.5" data-company-jobs>
+          {jobs.map((job) => <JobListItem job={job} />)}
+        </div>
+      )}
+
+      {company && !notFound && totalPages > 1 && (
+        <nav aria-label="Paginação" class="flex items-center justify-between gap-3 pt-2">
+          {currentPage > 1
+            ? <a href={pageUrl(currentPage - 1)} rel="prev" class="inline-flex items-center min-h-11 px-4 rounded-xl border border-outline-variant bg-surface-container-lowest text-sm font-semibold text-on-surface">Anterior</a>
+            : <span />}
+          <span class="text-sm text-on-surface-variant">Página {currentPage} de {totalPages}</span>
+          {currentPage < totalPages
+            ? <a href={pageUrl(currentPage + 1)} rel="next" class="inline-flex items-center gap-1 min-h-11 px-4 rounded-xl border border-outline-variant bg-surface-container-lowest text-sm font-semibold text-on-surface">Próxima <Icon name="arrow-right" size={18} /></a>
+            : <span />}
+        </nav>
+      )}
+
+      {cityLinks.length > 0 && !notFound && (
+        <section class="flex flex-col gap-3 mt-4">
+          <h2 class="text-lg font-bold text-on-surface">Outras vagas de estágio nessas cidades</h2>
+          <ul class="flex flex-wrap gap-2">
+            {cityLinks.map((l) => (
+              <li><a href={l.href} class="inline-flex items-center min-h-10 px-3.5 rounded-full border border-outline-variant bg-surface-container-lowest text-sm font-medium text-on-surface hover:border-primary/50 transition-colors">{l.label}</a></li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
+  </div>
+</Layout>

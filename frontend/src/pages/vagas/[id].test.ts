@@ -9,10 +9,12 @@ vi.mock("../../lib/api", () => ({
   fetchJob: vi.fn(),
   fetchJobs: vi.fn(),
   fetchFacets: vi.fn(() => Promise.reject(new Error("sem facetas"))),
+  fetchCompanies: vi.fn(() => Promise.reject(new Error("sem empresas"))),
   getClientIp: vi.fn(() => "203.0.113.7"),
 }));
 
-import { fetchFacets, fetchJob, fetchJobs } from "../../lib/api";
+import { fetchCompanies, fetchFacets, fetchJob, fetchJobs } from "../../lib/api";
+const mockFetchCompanies = vi.mocked(fetchCompanies);
 const mockFetchFacets = vi.mocked(fetchFacets);
 const mockFetchJob = vi.mocked(fetchJob);
 const mockFetchJobs = vi.mocked(fetchJobs);
@@ -243,6 +245,17 @@ describe("Vagas [id] Page", () => {
     expect(html).not.toContain('href="/vagas?area=TI_SOFTWARE"');
     const crumbs = jsonLd(html, "BreadcrumbList");
     expect(crumbs.itemListElement[3].item).toBe("https://estagio.io/estagio/ti/sao-paulo-sp");
+  });
+
+  it("links the company name to its page when it has enough jobs", async () => {
+    mockFetchCompanies.mockResolvedValueOnce([{ company: "Tech Start", count: 3 }] as never);
+    const { html } = await render();
+    expect(html).toMatch(/<a href="\/empresa\/tech-start"[^>]*data-company-link/);
+  });
+
+  it("keeps the company name as text without a company page", async () => {
+    const { html } = await render();
+    expect(html).not.toContain("data-company-link");
   });
 
   it("skips generic areas in the breadcrumb", async () => {
