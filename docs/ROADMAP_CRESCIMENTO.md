@@ -64,9 +64,13 @@ Hoje só a vaga individual ranqueia. Faltam páginas para buscas como "estágio 
 
 - [X] **Landing pages por área, cidade e modalidade:** `/estagio` (hub), `/estagio/ti`, `/estagio/sao-paulo-sp`, `/estagio/remoto`, `/estagio/ti/sao-paulo-sp` e `/estagio/ti/remoto`, geradas a partir de `GET /jobs/facets`. Só existem com 5 ou mais vagas ativas (abaixo disso, 404). Cada uma tem título com contagem, H1, texto curto, filtro de modalidade, paginação, links para páginas vizinhas e `BreadcrumbList`. Estão no sitemap (165 páginas com os dados locais), no rodapé e no breadcrumb da vaga.
 - [X] **Sitemap em uma requisição** (`GET /jobs/sitemap`): paginar `/jobs` estourava o rate limit do IP do frontend com alguns milhares de vagas.
-- [ ] **Slug na URL da vaga** (`/vagas/estagio-ti-empresa-<id>`), com 301 da URL antiga.
-- [ ] **Páginas por empresa** (`/empresa/<slug>`) para buscas como "estágio Itaú".
-- [ ] **Priorizar pelo Search Console:** criar primeiro as combinações das consultas que já aparecem, começando pelas de posição 8–20.
+- [X] **Slug na URL da vaga:** `/vagas/<titulo>-<empresa>-<uuid>`. A vaga é buscada pelo UUID do fim; a URL antiga (`/vagas/<uuid>`) e slugs desatualizados respondem 301 para a atual, mantendo a query. Sitemap, cards e landing pages usam o slug.
+- [ ] **Páginas por empresa** (`/empresa/<slug>`) para buscas como "estágio Itaú". **Próxima prioridade:** no Search Console, as consultas por empresa ("pirelli vagas", "estagio mercedes benz", "medley trabalhe conosco") somam cerca de 18,7 mil das 26,7 mil impressões classificadas nos últimos 90 dias; hoje quem ranqueia é uma vaga avulsa.
+- [X] **Priorizar pelo Search Console** (dados de 29/08 a 26/11/2026, via API com `gcloud auth application-default`):
+  - 2.728 cliques e 53 mil impressões em 90 dias, saindo de cerca de 5 para 686 cliques por semana. Quase tudo vem das páginas de vaga (2.848 com impressões).
+  - Intenção das consultas: empresa (cerca de 18,7 mil impressões) muito à frente de área (cerca de 2,8 mil) e de cidade (cerca de 200).
+  - Muitas buscas são por **curso** que hoje cai em "Outros": pedagogia, enfermagem, jornalismo, arquitetura, farmácia, psicologia, letras (posições 5–9).
+- [ ] **Landing pages por curso** (`/estagio/pedagogia`, `/estagio/enfermagem`…), a partir de busca no título/descrição, para as consultas acima.
 - [ ] **Corrigir os filtros da listagem:** ~~enviar `area`~~ (feito na Fase 1), remover `type` e `company` (ignorados pelo backend), ordenar no backend em vez de só na página atual e validar `page`.
 
 **Métrica:** páginas indexadas, impressões de consultas novas e cliques em páginas fora de `/vagas/<id>`.
