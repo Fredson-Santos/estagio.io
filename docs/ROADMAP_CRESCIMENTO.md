@@ -83,11 +83,12 @@ Mais vagas novas por dia significam mais páginas indexadas e mais presença no 
 
 - [X] **Urgente: consertar Gupy e Eureca.** A Gupy passou a usar `portal.gupy.io/api/job-search/jobs` (cerca de 1.550 vagas por "estágio") e a Eureca, `/opportunities` (cerca de 50). A expiração da Eureca consulta a API de detalhe (`endApplying`), porque a página é SPA e sempre responde 200.
 - [X] **Logos da Abler** vinham como link S3 assinado de 15 minutos. O scraper baixa o arquivo na coleta e o site serve em `/logos/<hash>.<ext>` (migration `0005`).
-- [ ] Abler: a coleta para em 10 páginas (500 vagas). Ler até a última página para poder reconciliar a plataforma.
-- [ ] Interface única `fetch → parse → validate` e um registro de scrapers; o `etl.py` só percorre o registro.
-- [ ] Métricas por fonte em cada execução (brutas, válidas, novas, erros) e alerta quando uma fonte vem zerada. Hoje o ETL só registra um aviso no log (Gupy e Eureca agora avisam quando a listagem falha ou vem vazia).
-- [ ] Concorrência limitada por fonte (`Semaphore`) e enriquecimento só das URLs novas. A Gupy já busca no máximo 8 páginas por vez; falta pular as URLs já conhecidas.
-- [ ] Dedup fuzzy mais restrito (só dentro da mesma fonte ou com limiar maior).
+- [X] Abler: a coleta lê todas as páginas (cerca de 2.090 vagas, 515 válidas, antes 66) e a plataforma passou a ser reconciliada. A Eureca também. A reconciliação só roda quando a coleta da execução foi completa.
+- [ ] Interface única `fetch → parse → validate` e um registro de scrapers; o `etl.py` só percorre o registro. Primeiro passo feito: todo scraper devolve `ScrapedJobs` (vagas + brutas + coleta completa).
+- [X] Métricas por fonte em cada execução (brutas, válidas, novas, coleta completa, tempo, erro), gravadas em `scrape_runs` e expostas em `GET /stats` do scraper (com a chave de admin). Fonte zerada gera `FONTE ZERADA` em nível de erro no log. Falta um canal de alerta fora do log (e-mail ou Telegram).
+- [X] Concorrência limitada por fonte (`Semaphore`) e enriquecimento só das URLs novas: a Gupy busca no máximo 8 páginas por vez e só das vagas que ainda não estão no banco (de cerca de 100s para 32s por execução).
+- [ ] Dedup fuzzy mais restrito (só dentro da mesma fonte ou com limiar maior). Na última execução, 250 vagas da Gupy com URL nova foram descartadas como parecidas com vagas existentes; vale revisar se são duplicatas de fato.
+- [ ] Abler: cerca de 60% das vagas vêm como "Empresa confidencial" e são descartadas pelo validador. Decidir se entram (o Google aceita, mas a página fica sem empresa).
 - [X] Checagem de expiração sem tratar 403 como vaga encerrada.
 - [X] Trava contra execuções paralelas do ETL e um único `sync_to_backend` por execução. Falha de um scraper não interrompe os demais.
 - [ ] Testes com fixtures de respostas reais para cada scraper.
