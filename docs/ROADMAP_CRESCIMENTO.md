@@ -62,7 +62,8 @@ Quase todo visitante chega nesta página, então cada melhoria nela afeta o site
 
 Hoje só a vaga individual ranqueia. Faltam páginas para buscas como "estágio TI São Paulo" ou "estágio remoto direito".
 
-- [ ] **Landing pages por área, cidade e modalidade:** `/estagio/ti`, `/estagio/sao-paulo`, `/estagio/ti/sao-paulo`, `/estagio/remoto`. Só gerar combinações com um mínimo de vagas ativas, para não criar páginas finas. Cada uma com título, H1, texto curto, contagem e lista, e todas no sitemap.
+- [X] **Landing pages por área, cidade e modalidade:** `/estagio` (hub), `/estagio/ti`, `/estagio/sao-paulo-sp`, `/estagio/remoto`, `/estagio/ti/sao-paulo-sp` e `/estagio/ti/remoto`, geradas a partir de `GET /jobs/facets`. Só existem com 5 ou mais vagas ativas (abaixo disso, 404). Cada uma tem título com contagem, H1, texto curto, filtro de modalidade, paginação, links para páginas vizinhas e `BreadcrumbList`. Estão no sitemap (165 páginas com os dados locais), no rodapé e no breadcrumb da vaga.
+- [X] **Sitemap em uma requisição** (`GET /jobs/sitemap`): paginar `/jobs` estourava o rate limit do IP do frontend com alguns milhares de vagas.
 - [ ] **Slug na URL da vaga** (`/vagas/estagio-ti-empresa-<id>`), com 301 da URL antiga.
 - [ ] **Páginas por empresa** (`/empresa/<slug>`) para buscas como "estágio Itaú".
 - [ ] **Priorizar pelo Search Console:** criar primeiro as combinações das consultas que já aparecem, começando pelas de posição 8–20.
