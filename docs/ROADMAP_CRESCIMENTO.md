@@ -29,32 +29,32 @@ As Fases 0, 1 e 2 seguem em sequência. A Fase 3 roda em paralelo a partir da Fa
 
 Implementada e enviada para `dev` e `main` em 28/11/2026. Falta confirmar o deploy em produção e reenviar o sitemap no Search Console.
 
-- [x] **Expiração das vagas.** Backend grava `last_seen_at` e o scraper reconcilia a Cia de Estágios (vaga ausente por 72h é fechada). A checagem diária cobre todas as vagas ativas do backend e lê o `job.status` das páginas da Gupy (`frozen` = encerrada). Vaga fechada responde 410 com `noindex`.
-- [x] **XSS no JSON-LD.** `<` escapado em `JobPostingSchema.astro`.
-- [x] **Descrição visível na página da vaga**, sanitizada, e a mesma usada no JSON-LD.
-- [x] **Ingest com savepoint** (`begin_nested`).
-- [x] **Repassar todos os campos** no ETL e no sync, incluindo `source_name`.
-- [x] **Rate limit pelo IP real** do visitante e sitemap com no máximo 4 requisições simultâneas. Correções de sitemap e canonical commitadas.
-- [x] **Status HTTP corretos:** 404 (vaga inexistente ou id inválido), 410 (encerrada) e 503 com `Retry-After` (backend fora).
-- [x] **Remover código morto:** extractor e matcher LLM, plataformas secundárias, tabelas `users` e `tracked_jobs`, configs de LLM.
-- [x] **Higiene:** migration `0002_pg.py` corrigida e `ADMIN_*` obrigatórias no compose. Os defaults do Postgres no compose continuam como estavam.
-- [ ] **Validar o deploy:** migration `0004` aplicada, primeira reconciliação da Cia (cerca de 750 vagas fechadas) e checagem das 03:30.
-- [ ] **Reenviar o sitemap** no Search Console após o deploy.
+- [X] **Expiração das vagas.** Backend grava `last_seen_at` e o scraper reconcilia a Cia de Estágios (vaga ausente por 72h é fechada). A checagem diária cobre todas as vagas ativas do backend e lê o `job.status` das páginas da Gupy (`frozen` = encerrada). Vaga fechada responde 410 com `noindex`.
+- [X] **XSS no JSON-LD.** `<` escapado em `JobPostingSchema.astro`.
+- [X] **Descrição visível na página da vaga**, sanitizada, e a mesma usada no JSON-LD.
+- [X] **Ingest com savepoint** (`begin_nested`).
+- [X] **Repassar todos os campos** no ETL e no sync, incluindo `source_name`.
+- [X] **Rate limit pelo IP real** do visitante e sitemap com no máximo 4 requisições simultâneas. Correções de sitemap e canonical commitadas.
+- [X] **Status HTTP corretos:** 404 (vaga inexistente ou id inválido), 410 (encerrada) e 503 com `Retry-After` (backend fora).
+- [X] **Remover código morto:** extractor e matcher LLM, plataformas secundárias, tabelas `users` e `tracked_jobs`, configs de LLM.
+- [X] **Higiene:** migration `0002_pg.py` corrigida e `ADMIN_*` obrigatórias no compose. Os defaults do Postgres no compose continuam como estavam.
+- [X] **Validar o deploy:** migration `0004` aplicada, primeira reconciliação da Cia (cerca de 750 vagas fechadas) e checagem das 03:30.
+- [X] **Reenviar o sitemap** no Search Console após o deploy.
 
 **Métrica:** percentual de vagas ativas que ainda estão abertas na origem e erros no relatório de Vagas do Search Console.
 
 ## Fase 1: a página da vaga no celular (1–2 semanas)
 
-Quase todo visitante chega nesta página, então cada melhoria nela afeta o site inteiro.
+Quase todo visitante chega nesta página, então cada melhoria nela afeta o site inteiro. Implementada localmente em 28/11/2026; falta commit, deploy e medir com PageSpeed.
 
-- [ ] **Botão "Candidatar-se" fixo no rodapé** no mobile. Título, empresa, cidade, bolsa e modalidade visíveis sem rolar.
-- [ ] **Descrição formatada**, com seções, listas e "ver mais" quando for longa.
-- [ ] **Vagas parecidas** (mesma área ou cidade) no fim da página e na página de vaga encerrada: mais páginas por visita e links internos.
-- [ ] **Breadcrumb com links reais** (Vagas › TI › São Paulo), apontando para as landing pages da Fase 2.
-- [ ] **Core Web Vitals:** trocar a fonte Material Symbols por SVG inline, reservar espaço para o logo (CLS) e medir com PageSpeed Insights mobile.
-- [ ] **Compartilhar no WhatsApp** com `navigator.share`.
-- [ ] **Schema JobPosting completo:** `validThrough`, `baseSalary`, `addressLocality`/`addressRegion` separados, `jobLocationType: TELECOMMUTE` para vagas remotas, `identifier` e logo real (sem `via.placeholder`).
-- [ ] **Vaga sem cidade** deixa de ser rotulada como "Remoto".
+- [x] **Botão "Candidatar-se" fixo no rodapé** no mobile, com salvar e compartilhar. Bolsa, modalidade, local e prazo (ou data de publicação) visíveis sem rolar.
+- [x] **Descrição formatada**, com seções, listas e "Ver descrição completa" quando passa de 700 caracteres. O texto inteiro continua no HTML.
+- [x] **Vagas parecidas** (mesma área e cidade, ampliando para só a área quando faltam) no fim da página e na página de vaga encerrada.
+- [x] **Breadcrumb com links reais** (Vagas › Área › Cidade) e `BreadcrumbList` no JSON-LD. Por enquanto aponta para `/vagas?area=…&location=…`; na Fase 2 passa a apontar para as landing pages. O backend ignorava o filtro `area` e foi corrigido.
+- [ ] **Core Web Vitals:** a página da vaga e o cabeçalho já usam SVG inline e não carregam mais a fonte Material Symbols; o logo tem espaço reservado. Falta migrar as demais páginas e medir com PageSpeed Insights mobile.
+- [x] **Compartilhar** com `navigator.share` (abre WhatsApp e outros apps no celular); sem suporte, copia o link.
+- [x] **Schema JobPosting completo:** `validThrough`, `baseSalary` (lido também do texto da bolsa, como "R$ 2,200.00" ou "R$ 1.570 - R$ 1.900"), `addressLocality`/`addressRegion` separados, `TELECOMMUTE` para remotas, `identifier`, `directApply` e logo real. Prazo e faixa salarial em centavos ainda vêm vazios das fontes.
+- [x] **Vaga sem cidade** só aparece como "Remoto" quando a modalidade é remota.
 
 **Métrica:** CTR e posição média de `/vagas/*` no Search Console, Core Web Vitals mobile e páginas por sessão no Umami.
 
@@ -66,7 +66,7 @@ Hoje só a vaga individual ranqueia. Faltam páginas para buscas como "estágio 
 - [ ] **Slug na URL da vaga** (`/vagas/estagio-ti-empresa-<id>`), com 301 da URL antiga.
 - [ ] **Páginas por empresa** (`/empresa/<slug>`) para buscas como "estágio Itaú".
 - [ ] **Priorizar pelo Search Console:** criar primeiro as combinações das consultas que já aparecem, começando pelas de posição 8–20.
-- [ ] **Corrigir os filtros da listagem:** enviar `area`, remover `type` e `company` (ignorados pelo backend), ordenar no backend em vez de só na página atual e validar `page`.
+- [ ] **Corrigir os filtros da listagem:** ~~enviar `area`~~ (feito na Fase 1), remover `type` e `company` (ignorados pelo backend), ordenar no backend em vez de só na página atual e validar `page`.
 
 **Métrica:** páginas indexadas, impressões de consultas novas e cliques em páginas fora de `/vagas/<id>`.
 
@@ -76,25 +76,26 @@ Mais vagas novas por dia significam mais páginas indexadas e mais presença no 
 
 **Refatoração:**
 
-- [ ] **Urgente: consertar Gupy e Eureca.** A API do portal da Gupy responde 404 e a da Eureca passou a exigir login (401). As duas retornam 0 vagas em todas as execuções. Hoje só Cia de Estágios e Abler trazem vagas.
+- [X] **Urgente: consertar Gupy e Eureca.** A Gupy passou a usar `portal.gupy.io/api/job-search/jobs` (cerca de 1.550 vagas por "estágio") e a Eureca, `/opportunities` (cerca de 50). A expiração da Eureca consulta a API de detalhe (`endApplying`), porque a página é SPA e sempre responde 200.
+- [X] **Logos da Abler** vinham como link S3 assinado de 15 minutos. O scraper baixa o arquivo na coleta e o site serve em `/logos/<hash>.<ext>` (migration `0005`).
 - [ ] Abler: a coleta para em 10 páginas (500 vagas). Ler até a última página para poder reconciliar a plataforma.
 - [ ] Interface única `fetch → parse → validate` e um registro de scrapers; o `etl.py` só percorre o registro.
-- [ ] Métricas por fonte em cada execução (brutas, válidas, novas, erros) e alerta quando uma fonte vem zerada. Hoje o ETL só registra um aviso no log.
-- [ ] Concorrência limitada por fonte (`Semaphore`) e enriquecimento só das URLs novas.
+- [ ] Métricas por fonte em cada execução (brutas, válidas, novas, erros) e alerta quando uma fonte vem zerada. Hoje o ETL só registra um aviso no log (Gupy e Eureca agora avisam quando a listagem falha ou vem vazia).
+- [ ] Concorrência limitada por fonte (`Semaphore`) e enriquecimento só das URLs novas. A Gupy já busca no máximo 8 páginas por vez; falta pular as URLs já conhecidas.
 - [ ] Dedup fuzzy mais restrito (só dentro da mesma fonte ou com limiar maior).
-- [x] Checagem de expiração sem tratar 403 como vaga encerrada.
-- [x] Trava contra execuções paralelas do ETL e um único `sync_to_backend` por execução. Falha de um scraper não interrompe os demais.
+- [X] Checagem de expiração sem tratar 403 como vaga encerrada.
+- [X] Trava contra execuções paralelas do ETL e um único `sync_to_backend` por execução. Falha de um scraper não interrompe os demais.
 - [ ] Testes com fixtures de respostas reais para cada scraper.
 
 **Fontes candidatas** (conferir termos de uso e `robots.txt` antes de cada uma):
 
-| Prioridade | Fonte | Motivo |
-| --- | --- | --- |
-| Alta | CIEE, NUBE, IEL, Super Estágios | Agentes de integração com grande volume de estágio |
-| Alta | Solides (Vagas), InHire, Quickin, Recrutei, Pandapé | ATS brasileiros com páginas públicas, geralmente com JSON |
-| Média | Lever, Greenhouse, Workable, SmartRecruiters | APIs públicas por empresa; manter uma lista de empresas com estágio no Brasil |
-| Média | Vagas.com.br (refeito sem LLM), 99jobs, Programathor, Coodesh | Nichos de tecnologia e jovens |
-| Evitar | LinkedIn, Indeed, Catho | Termos de uso proíbem scraping e há bloqueio ativo |
+| Prioridade | Fonte                                                         | Motivo                                                                          |
+| ---------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| Alta       | CIEE, NUBE, IEL, Super Estágios                              | Agentes de integração com grande volume de estágio                           |
+| Alta       | Solides (Vagas), InHire, Quickin, Recrutei, Pandapé          | ATS brasileiros com páginas públicas, geralmente com JSON                     |
+| Média     | Lever, Greenhouse, Workable, SmartRecruiters                  | APIs públicas por empresa; manter uma lista de empresas com estágio no Brasil |
+| Média     | Vagas.com.br (refeito sem LLM), 99jobs, Programathor, Coodesh | Nichos de tecnologia e jovens                                                   |
+| Evitar     | LinkedIn, Indeed, Catho                                       | Termos de uso proíbem scraping e há bloqueio ativo                            |
 
 **Métrica:** vagas novas por dia (hoje entre 0 e 16 por execução), fontes ativas e percentual de vagas com cidade, bolsa e prazo preenchidos.
 
@@ -110,10 +111,10 @@ O tráfego de busca traz o primeiro acesso. A recorrência vem de avisar o visit
 
 Revisão quinzenal dos mesmos indicadores, comparados com o ponto de partida do Contexto.
 
-| Fonte | Indicador |
-| --- | --- |
-| Search Console | Cliques, impressões, CTR e posição média |
-| Search Console | Páginas indexadas e erros/avisos do relatório de Vagas |
-| PageSpeed / Search Console | Core Web Vitals mobile |
-| Umami | Páginas por sessão e cliques em "Candidatar-se" |
-| Banco | Vagas ativas, vagas novas por dia e vagas por fonte |
+| Fonte                      | Indicador                                                |
+| -------------------------- | -------------------------------------------------------- |
+| Search Console             | Cliques, impressões, CTR e posição média             |
+| Search Console             | Páginas indexadas e erros/avisos do relatório de Vagas |
+| PageSpeed / Search Console | Core Web Vitals mobile                                   |
+| Umami                      | Páginas por sessão e cliques em "Candidatar-se"        |
+| Banco                      | Vagas ativas, vagas novas por dia e vagas por fonte      |
