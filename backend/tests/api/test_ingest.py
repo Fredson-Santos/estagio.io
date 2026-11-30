@@ -193,3 +193,11 @@ async def test_ingest_computes_courses(client, admin_headers, db_session):
     await client.post("/api/v1/ingest", json={"items": [item]}, headers=admin_headers)
     job = await db_session.scalar(select(Job).where(Job.source_url == item["source_url"]))
     assert job.courses == "|pedagogia|"
+
+
+async def test_ingest_strips_whitespace(client, admin_headers, db_session):
+    from sqlalchemy import select
+    item = _make_item(title="  Estágio Comercial ", company=" PagBank", source_url="https://example.com/job/trim")
+    await client.post("/api/v1/ingest", json={"items": [item]}, headers=admin_headers)
+    job = await db_session.scalar(select(Job).where(Job.source_url == item["source_url"]))
+    assert (job.title, job.company) == ("Estágio Comercial", "PagBank")

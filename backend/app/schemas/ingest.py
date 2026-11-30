@@ -2,10 +2,13 @@ from datetime import datetime
 from typing import Optional
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class IngestJobItem(BaseModel):
+    # Fontes mandam " PagBank" e títulos com espaço no fim: aparece na tela e bagunça a ordenação
+    model_config = ConfigDict(str_strip_whitespace=True)
+
     title: str
     company: str
     location: Optional[str] = None

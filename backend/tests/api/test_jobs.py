@@ -608,3 +608,35 @@ async def test_course_facets(client, db_session):
     assert response.status_code == 200
     pedagogia = [i for i in response.json() if i["course"] == "pedagogia"]
     assert pedagogia == [{"course": "pedagogia", "name": "Pedagogia", "location": "Recife, PE", "modality": "ONSITE", "count": 2}]
+
+
+async def test_list_jobs_sorts_whole_list_not_just_the_page(client, db_session):
+    from app.db.models import Job, Source
+    from estagio_shared.taxonomy import JobArea, JobModality, JobStatus, SourceStatus
+    from datetime import datetime, timezone
+
+    source = Source(name="Gupy", type="api", base_url="https://gupy.io", status=SourceStatus.ACTIVE)
+    db_session.add(source)
+    await db_session.flush()
+    same_day = datetime(2026, 11, 29, tzinfo=timezone.utc)
+    companies = ["delta", "Alfa", "charlie", "Bravo", "echo"]
+    db_session.add_all([
+        Job(title=f"Estágio {i}", company=name, location="SP", modality=JobModality.ONSITE, area=JobArea.OUTROS,
+            source_url=f"https://x/s{i}", source_id=f"s{i}", source_uuid=source.id, posted_at=same_day,
+            status=JobStatus.ACTIVE, is_active=True)
+        for i, name in enumerate(companies)
+    ])
+    await db_session.commit()
+
+    first = (await client.get("/api/v1/jobs", params={"sort": "company", "limit": 2})).json()["items"]
+    second = (await client.get("/api/v1/jobs", params={"sort": "company", "limit": 2, "skip": 2})).json()["items"]
+    assert [j["company"] for j in first + second] == ["Alfa", "Bravo", "charlie", "delta"]
+
+    # Mesma data: o desempate garante páginas sem repetição
+    pages = [(await client.get("/api/v1/jobs", params={"limit": 2, "skip": s})).json()["items"] for s in (0, 2, 4)]
+    ids = [j["id"] for page in pages for j in page]
+    assert len(ids) == len(set(ids)) == 5
+
+
+async def test_list_jobs_rejects_unknown_sort(client):
+    assert (await client.get("/api/v1/jobs", params={"sort": "salario"})).status_code == 422

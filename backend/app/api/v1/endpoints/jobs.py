@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import joinedload
 from sqlalchemy import case, func, text
-from typing import Optional
+from typing import Literal, Optional
 from uuid import UUID
 
 from app.db.database import get_db
@@ -86,6 +86,7 @@ async def list_jobs(
     platform: Optional[str] = Query(None, description="Slug ou nome (parcial) da plataforma"),
     company: Optional[list[str]] = Query(None, description="Nome exato da empresa; repita para várias grafias"),
     course: Optional[str] = Query(None, description="Slug do curso (ex.: pedagogia, engenharia-civil)"),
+    sort: Literal["recent", "company", "title"] = Query("recent", description="Ordenação de toda a lista (não só da página)"),
     skip: int = Query(0, ge=0),
     limit: int = Query(20, ge=1, le=100),
     featured: bool = Query(False),
@@ -142,13 +143,18 @@ async def list_jobs(
     count_query = select(func.count()).select_from(query.subquery())
     total = await db.scalar(count_query) or 0
 
-    if q and db.bind and db.bind.dialect.name == "postgresql":
+    if sort == "company":
+        query = query.order_by(func.lower(func.trim(Job.company)), Job.posted_at.desc().nulls_last(), Job.id)
+    elif sort == "title":
+        query = query.order_by(func.lower(func.trim(Job.title)), Job.posted_at.desc().nulls_last(), Job.id)
+    elif q and db.bind and db.bind.dialect.name == "postgresql":
         # Ordena por relevância (ts_rank) primeiro, depois por data
         query = query.order_by(
             text(
                 "ts_rank(jobs.search_vector, websearch_to_tsquery('portuguese', unaccent(:rank_q))) DESC"
             ).bindparams(rank_q=q),
             Job.posted_at.desc().nulls_last(),
+            Job.id,
         )
     elif q:
         # SQLite: correspondência exata no título tem prioridade sobre company
@@ -159,9 +165,11 @@ async def list_jobs(
                 else_=1,
             ),
             Job.posted_at.desc().nulls_last(),
+            Job.id,
         )
     else:
-        query = query.order_by(Job.posted_at.desc().nulls_last())
+        # Desempate por id: muitas vagas têm a mesma data, e sem ele a paginação repete/pula vagas
+        query = query.order_by(Job.posted_at.desc().nulls_last(), Job.id)
 
     query = query.offset(skip).limit(limit)
 
