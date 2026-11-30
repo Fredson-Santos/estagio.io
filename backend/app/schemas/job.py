@@ -73,4 +73,6 @@ class JobFacetsResponse(BaseModel):
 
 class SitemapJob(BaseModel):
     id: UUID
+    title: str
+    company: str
     posted_at: Optional[datetime] = None

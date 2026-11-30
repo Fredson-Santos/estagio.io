@@ -166,15 +166,21 @@ async def list_jobs(
 @router.get("/sitemap", response_model=list[SitemapJob])
 @limiter.limit("20/minute")
 async def sitemap_jobs(request: Request, db: AsyncSession = Depends(get_db)):
-    """Id e data de todas as vagas ativas, para o sitemap.
+    """Id, título, empresa e data de todas as vagas ativas, para o sitemap.
 
     Uma consulta só: paginar /jobs de 100 em 100 estourava o rate limit do IP do frontend
     (60/min) com alguns milhares de vagas e deixava o sitemap incompleto.
     """
     result = await db.execute(
-        select(Job.id, Job.posted_at).where(Job.is_active == True).order_by(Job.posted_at.desc().nulls_last())
+        select(Job.id, Job.title, Job.company, Job.posted_at)
+        .where(Job.is_active == True)
+        .order_by(Job.posted_at.desc().nulls_last())
     )
-    return [{"id": job_id, "posted_at": posted_at} for job_id, posted_at in result.all()]
+    # Título e empresa montam o slug da URL (/vagas/<slug>-<uuid>)
+    return [
+        {"id": job_id, "title": title, "company": company, "posted_at": posted_at}
+        for job_id, title, company, posted_at in result.all()
+    ]
 
 
 @router.get("/facets", response_model=JobFacetsResponse)

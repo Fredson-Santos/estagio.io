@@ -529,3 +529,5 @@ async def test_sitemap_lists_only_active_jobs(client, db_session):
     assert response.status_code == 200
     ids = {item["id"] for item in response.json()}
     assert ids == {str(jobs[0].id), str(jobs[1].id)}
+    assert response.json()[0]["title"] == "Estágio"
+    assert response.json()[0]["company"] == "ACME"
