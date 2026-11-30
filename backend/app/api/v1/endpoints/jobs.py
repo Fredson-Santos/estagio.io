@@ -11,10 +11,11 @@ from uuid import UUID
 
 from app.db.database import get_db
 from app.db.models import Job, JobClick, Source
-from app.schemas.job import CompanyCount, JobFacetsResponse, JobResponse, PaginatedJobResponse, JobUpdate, SitemapJob
+from app.schemas.job import CompanyCount, CourseFacet, JobFacetsResponse, JobResponse, PaginatedJobResponse, JobUpdate, SitemapJob
 from app.schemas.platform import PlatformResponse
 from estagio_shared.taxonomy import JobArea, JobModality, JobStatus
 from app.core.rate_limit import limiter
+from app.services.courses import COURSES, course_condition, decode_courses
 from app.core.security import verify_admin_key
 
 router = APIRouter()
@@ -84,6 +85,7 @@ async def list_jobs(
     modality: Optional[JobModality] = None,
     platform: Optional[str] = Query(None, description="Slug ou nome (parcial) da plataforma"),
     company: Optional[list[str]] = Query(None, description="Nome exato da empresa; repita para várias grafias"),
+    course: Optional[str] = Query(None, description="Slug do curso (ex.: pedagogia, engenharia-civil)"),
     skip: int = Query(0, ge=0),
     limit: int = Query(20, ge=1, le=100),
     featured: bool = Query(False),
@@ -118,6 +120,10 @@ async def list_jobs(
         else:
             query = query.where(Job.location.ilike(f"%{safe_loc}%", escape="\\"))
 
+    if course:
+        if course not in COURSES:
+            raise HTTPException(status_code=422, detail="curso inválido")
+        query = query.where(course_condition(course))
     if company:
         names = [c.strip() for c in company if c and c.strip()][:20]
         if names:
@@ -186,6 +192,31 @@ async def sitemap_jobs(request: Request, db: AsyncSession = Depends(get_db)):
     return [
         {"id": job_id, "title": title, "company": company, "posted_at": posted_at}
         for job_id, title, company, posted_at in result.all()
+    ]
+
+
+@router.get("/course-facets", response_model=list[CourseFacet])
+@limiter.limit("60/minute")
+async def course_facets(request: Request, db: AsyncSession = Depends(get_db)):
+    """Vagas ativas por curso, local e modalidade (landing pages /estagio/<curso>).
+
+    Uma consulta só sobre jobs.courses (calculado na ingestão); uma vaga pode contar em mais de um curso.
+    """
+    result = await db.execute(
+        select(Job.courses, Job.location, Job.modality, func.count())
+        .where(Job.is_active == True, Job.courses.isnot(None))
+        .group_by(Job.courses, Job.location, Job.modality)
+    )
+    counts: dict[tuple[str, str | None, str], int] = {}
+    for courses, location, modality, count in result.all():
+        modality_value = modality.value if hasattr(modality, "value") else str(modality)
+        for slug in decode_courses(courses):
+            if slug in COURSES:
+                key = (slug, location, modality_value)
+                counts[key] = counts.get(key, 0) + count
+    return [
+        {"course": slug, "name": COURSES[slug][0], "location": location, "modality": modality, "count": count}
+        for (slug, location, modality), count in counts.items()
     ]
 
 

@@ -24,6 +24,7 @@ from app.schemas.ingest import (
     SeenRequest,
     SeenResponse,
 )
+from app.services.courses import encode_courses, match_courses
 from app.services.dedup import find_existing_urls
 from app.services.logos import LOGO_PATH_PREFIX, MAX_LOGO_BYTES, sniff_image_type
 from estagio_shared.taxonomy import JobArea, JobModality, JobStatus, SourceStatus
@@ -137,6 +138,7 @@ async def ingest_jobs(
             salary_min_cents=item.salary_min_cents,
             salary_max_cents=item.salary_max_cents,
             last_seen_at=datetime.now(timezone.utc),
+            courses=encode_courses(match_courses(item.title, item.description)),
         )
         # Savepoint por item: uma duplicata (corrida de UNIQUE) não desfaz o lote inteiro
         try:

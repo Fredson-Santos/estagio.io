@@ -181,3 +181,15 @@ async def test_expire_ignores_already_inactive(client, admin_headers, seed_job, 
     )
     assert response.status_code == 200
     assert response.json() == {"expired": 0}
+
+
+async def test_ingest_computes_courses(client, admin_headers, db_session):
+    from sqlalchemy import select
+    item = _make_item(
+        title="Estagiário Educação Infantil",
+        description="Requisitos: cursando Pedagogia.",
+        source_url="https://example.com/job/courses",
+    )
+    await client.post("/api/v1/ingest", json={"items": [item]}, headers=admin_headers)
+    job = await db_session.scalar(select(Job).where(Job.source_url == item["source_url"]))
+    assert job.courses == "|pedagogia|"

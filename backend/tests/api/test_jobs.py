@@ -563,3 +563,48 @@ async def test_list_jobs_filters_by_company_spellings(client, db_session):
     assert response.json()["total"] == 3
     response = await client.get("/api/v1/jobs", params={"company": "ACME"})
     assert response.json()["total"] == 1
+
+
+async def _seed_courses(db_session):
+    from app.services.courses import encode_courses, match_courses
+    from app.db.models import Job, Source
+    from estagio_shared.taxonomy import JobArea, JobModality, JobStatus, SourceStatus
+
+    source = Source(name="Gupy", type="api", base_url="https://gupy.io", status=SourceStatus.ACTIVE)
+    db_session.add(source)
+    await db_session.flush()
+    rows = [
+        ("Estágio em Pedagogia", "Auxiliar professores.", "Recife, PE", True),
+        ("Estagiário Educação Infantil", "Requisitos: cursando pedagogia a partir do 2º semestre.", "Recife, PE", True),
+        ("Estágio Administrativo", "Pedagogia, Letras ou Administração.", "Recife, PE", True),
+        ("Estágio em Pedagogia", "Vaga encerrada.", "Recife, PE", False),
+    ]
+    db_session.add_all([
+        Job(title=title, company="Escola", description=desc, location=loc, modality=JobModality.ONSITE,
+            area=JobArea.OUTROS, source_url=f"https://x/p{i}", source_id=f"p{i}", source_uuid=source.id,
+            status=JobStatus.ACTIVE if active else JobStatus.CLOSED, is_active=active,
+            courses=encode_courses(match_courses(title, desc)))
+        for i, (title, desc, loc, active) in enumerate(rows)
+    ])
+    await db_session.commit()
+
+
+async def test_list_jobs_filters_by_course(client, db_session):
+    await _seed_courses(db_session)
+    response = await client.get("/api/v1/jobs", params={"course": "pedagogia"})
+    titles = sorted(j["title"] for j in response.json()["items"])
+    # Título com o curso, ou descrição pedindo o curso; citação solta não conta
+    assert titles == ["Estagiário Educação Infantil", "Estágio em Pedagogia"]
+
+
+async def test_list_jobs_rejects_unknown_course(client):
+    response = await client.get("/api/v1/jobs", params={"course": "astronomia"})
+    assert response.status_code == 422
+
+
+async def test_course_facets(client, db_session):
+    await _seed_courses(db_session)
+    response = await client.get("/api/v1/jobs/course-facets")
+    assert response.status_code == 200
+    pedagogia = [i for i in response.json() if i["course"] == "pedagogia"]
+    assert pedagogia == [{"course": "pedagogia", "name": "Pedagogia", "location": "Recife, PE", "modality": "ONSITE", "count": 2}]

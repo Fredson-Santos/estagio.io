@@ -81,3 +81,11 @@ class SitemapJob(BaseModel):
 class CompanyCount(BaseModel):
     company: str
     count: int
+
+
+class CourseFacet(BaseModel):
+    course: str
+    name: str
+    location: Optional[str] = None
+    modality: str
+    count: int

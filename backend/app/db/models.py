@@ -77,6 +77,8 @@ class Job(Base):
     salary_max_cents: Mapped[int] = mapped_column(Integer, nullable=True)
     # Última vez que o scraper confirmou a vaga na origem (base da expiração)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=True)
+    # Cursos da vaga, calculados na ingestão: "|pedagogia|letras|" (app/services/courses.py)
+    courses: Mapped[str] = mapped_column(String(500), nullable=True)
 
     search_vector = Column(TSVECTOR().with_variant(Text(), "sqlite", "mysql"))
 
