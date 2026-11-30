@@ -1,3 +1,6 @@
+import base64
+import binascii
+import hashlib
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -8,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import verify_admin_key
 from app.db.database import get_db
-from app.db.models import Job, Source
+from app.db.models import CompanyLogo, Job, Source
 from app.schemas.ingest import (
     ExpireRequest,
     ExpireResponse,
@@ -16,10 +19,13 @@ from app.schemas.ingest import (
     IngestJobItem,
     IngestRequest,
     IngestResponse,
+    LogoIngestRequest,
+    LogoIngestResponse,
     SeenRequest,
     SeenResponse,
 )
 from app.services.dedup import find_existing_urls
+from app.services.logos import LOGO_PATH_PREFIX, MAX_LOGO_BYTES, sniff_image_type
 from estagio_shared.taxonomy import JobArea, JobModality, JobStatus, SourceStatus
 
 router = APIRouter()
@@ -92,6 +98,13 @@ async def ingest_jobs(
 
         if item.source_url in existing_urls:
             duplicated += 1
+            # Vaga já existente que agora tem logo hospedado (antes era um link temporário que expirou)
+            if item.company_logo and item.company_logo.startswith(LOGO_PATH_PREFIX):
+                await db.execute(
+                    update(Job)
+                    .where(Job.source_url == item.source_url, Job.company_logo.is_distinct_from(item.company_logo))
+                    .values(company_logo=item.company_logo)
+                )
             continue
 
         source = sources_cache.get(item.source_name or "")
@@ -136,6 +149,40 @@ async def ingest_jobs(
 
     await db.commit()
     return IngestResponse(inserted=inserted, duplicated=duplicated, errors=errors)
+
+
+@router.post("/ingest/logos", response_model=LogoIngestResponse, dependencies=[Depends(verify_admin_key)])
+async def ingest_logos(
+    request: LogoIngestRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Recebe logos baixados pelo scraper. O conteúdo é conferido: hash, tamanho e tipo real da imagem."""
+    stored = 0
+    existing = 0
+    errors: list[str] = []
+    for idx, item in enumerate(request.items):
+        try:
+            data = base64.b64decode(item.data_base64, validate=True)
+        except (binascii.Error, ValueError):
+            errors.append(f"item[{idx}]: base64 inválido")
+            continue
+        if len(data) > MAX_LOGO_BYTES:
+            errors.append(f"item[{idx}]: maior que {MAX_LOGO_BYTES} bytes")
+            continue
+        content_type = sniff_image_type(data)
+        if content_type is None or content_type != item.content_type:
+            errors.append(f"item[{idx}]: não é PNG/JPEG/WebP/GIF")
+            continue
+        if hashlib.sha256(data).hexdigest()[:32] != item.hash:
+            errors.append(f"item[{idx}]: hash não confere")
+            continue
+        if await db.get(CompanyLogo, item.hash) is not None:
+            existing += 1
+            continue
+        db.add(CompanyLogo(hash=item.hash, content_type=content_type, data=data))
+        stored += 1
+    await db.commit()
+    return LogoIngestResponse(stored=stored, existing=existing, errors=errors)
 
 
 @router.post("/expire", response_model=ExpireResponse, dependencies=[Depends(verify_admin_key)])

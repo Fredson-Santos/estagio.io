@@ -8,6 +8,7 @@ from sqlalchemy import (
     Enum as SQLEnum,
     ForeignKey,
     Integer,
+    LargeBinary,
     String,
     Text,
     Uuid,
@@ -99,3 +100,13 @@ class JobClick(Base):
     referrer: Mapped[str] = mapped_column(String(255), nullable=True)
 
     job = relationship("Job", back_populates="clicks")
+
+
+class CompanyLogo(Base):
+    """Logo hospedado pelo site (fontes cujo link de logo expira, como a Abler)."""
+    __tablename__ = "company_logos"
+
+    hash: Mapped[str] = mapped_column(String(32), primary_key=True)
+    content_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

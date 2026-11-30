@@ -59,3 +59,19 @@ class ExpireStaleRequest(BaseModel):
     host: str
     # Mínimo de 24h para que uma falha pontual de coleta não feche vagas
     older_than_hours: int = Field(72, ge=24)
+
+
+class LogoItem(BaseModel):
+    hash: str = Field(pattern=r"^[0-9a-f]{32}$")
+    content_type: str
+    data_base64: str = Field(max_length=400_000)
+
+
+class LogoIngestRequest(BaseModel):
+    items: list[LogoItem] = Field(max_length=50)
+
+
+class LogoIngestResponse(BaseModel):
+    stored: int
+    existing: int
+    errors: list[str]
