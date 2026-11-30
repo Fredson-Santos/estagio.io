@@ -425,3 +425,46 @@ async def test_fetch_eureca_uses_public_endpoint_and_total_pagination():
     assert len(jobs) == 60
     assert all(str(c.url).startswith("https://candidate-api.eureca.me/opportunities?") for c in calls)
 
+
+# ─── Gupy: endpoint atual do portal e filtro de vagas que não são estágio ───
+def test_is_gupy_internship():
+    from src.scrapers.gupy import is_gupy_internship
+    assert is_gupy_internship({"type": "vacancy_type_internship", "name": "Assistente Jurídico"})
+    assert is_gupy_internship({"type": "vacancy_type_talent_pool", "name": "Banco de Talentos - Estágio"})
+    assert is_gupy_internship({"type": "vacancy_type_effective", "name": "Estagiário de Engenharia"})
+    assert not is_gupy_internship({"type": "vacancy_type_effective", "name": "Analista de Dados Pleno"})
+    assert not is_gupy_internship({"type": "vacancy_type_temporary", "name": "Promotor de Vendas"})
+
+
+def test_parse_gupy_contract_labels():
+    from src.scrapers.gupy import parse_gupy_job
+    base = {"id": 1, "name": "Banco de Talentos - Estágio", "careerPageName": "ACME", "city": "São Paulo",
+            "state": "São Paulo", "workplaceType": "on-site", "description": "x" * 50,
+            "jobUrl": "https://acme.gupy.io/jobs/1", "publishedDate": "2026-11-29T00:00:00.000Z"}
+    assert parse_gupy_job({**base, "type": "vacancy_type_talent_pool"})["contract_type"] == "Estágio"
+    assert parse_gupy_job({**base, "name": "Analista", "type": "vacancy_type_effective"})["contract_type"] == "CLT"
+
+
+@pytest.mark.asyncio
+async def test_fetch_gupy_uses_portal_endpoint_and_stops_on_empty_page():
+    import httpx
+    from unittest.mock import patch
+    from src.scrapers import gupy
+
+    calls = []
+
+    def handler(req):
+        calls.append(req)
+        offset = int(req.url.params["offset"])
+        items = [{"id": offset + i} for i in range(100)] if offset < 200 else []
+        # pagination.total é só o tamanho da página, não o total geral
+        return httpx.Response(200, json={"data": items, "pagination": {"total": len(items), "limit": 100, "offset": offset}})
+
+    real = httpx.AsyncClient
+    with patch.object(gupy.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler))), \
+         patch.object(gupy, "PAGE_DELAY", 0):
+        jobs = await gupy.fetch_gupy_jobs(limit=2000)
+
+    assert len(jobs) == 200
+    assert len(calls) == 3
+    assert all(str(c.url).startswith("https://portal.gupy.io/api/job-search/jobs?") for c in calls)

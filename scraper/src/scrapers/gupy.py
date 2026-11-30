@@ -1,12 +1,22 @@
-import httpx
+import asyncio
+import logging
 import re
 from datetime import datetime, timezone
+
+import httpx
 
 from estagio_shared.taxonomy import JobArea, JobModality
 from src.services.base import normalize_location
 from src.services.job_validator import trunc
 
-GUPY_API_URL = "https://employability-portal.gupy.io/api/v1/jobs"
+logger = logging.getLogger(__name__)
+
+# employability-portal.gupy.io/api/v1/jobs passou a responder 404; o portal usa este endpoint.
+# A resposta tem o mesmo formato ({"data": [...], "pagination": {...}}).
+GUPY_API_URL = "https://portal.gupy.io/api/job-search/jobs"
+PAGE_DELAY = 0.3
+# Páginas das vagas buscadas ao mesmo tempo no enriquecimento (são centenas)
+HTML_CONCURRENCY = 8
 
 async def fetch_gupy_jobs(query: str = "estágio", limit: int = 2000) -> list[dict]:
     """Busca vagas de estágio na Gupy usando a API pública (Portal)."""
@@ -28,12 +38,18 @@ async def fetch_gupy_jobs(query: str = "estágio", limit: int = 2000) -> list[di
                 
                 if not jobs:
                     break
-                    
+
                 all_jobs.extend(jobs)
+                # pagination.total é só o tamanho da página: o fim é a primeira página vazia
+                await asyncio.sleep(PAGE_DELAY)
             except Exception as exc:
-                print(f"Erro ao buscar vagas na Gupy no offset {offset}: {exc}")
+                # Em nível de aviso: uma falha aqui zera a coleta da Gupy (passou meses sem ser notada)
+                logger.warning("Gupy: erro ao buscar a listagem no offset %d: %s", offset, exc)
                 break
-                
+
+    logger.info("Gupy: %d vagas recebidas da listagem.", len(all_jobs))
+    if not all_jobs:
+        logger.warning("Gupy: listagem vazia; confira se a API mudou.")
     return all_jobs
 
 def _map_modality(workplace_type: str) -> JobModality:
@@ -111,6 +127,23 @@ def _guess_area(title: str, description: str) -> JobArea:
     return JobArea.OUTROS
 
 
+_INTERNSHIP_TITLE_RE = re.compile(r"est[aá]gi", re.I)
+_CONTRACT_LABELS = {
+    "vacancy_type_effective": "CLT",
+    "vacancy_type_temporary": "Temporário",
+    "vacancy_type_talent_pool": "Banco de talentos",
+    "vacancy_type_apprentice": "Jovem Aprendiz",
+    "vacancy_type_trainee": "Trainee",
+}
+
+
+def is_gupy_internship(raw_job: dict) -> bool:
+    """A busca por "estágio" também traz vagas efetivas que só citam estágio na descrição.
+    Fica a vaga do tipo estágio ou cujo título fala em estágio (ex.: "Banco de talentos - Estágio")."""
+    raw_type = str(raw_job.get("type") or "").lower()
+    return "intern" in raw_type or bool(_INTERNSHIP_TITLE_RE.search(str(raw_job.get("name") or "")))
+
+
 def parse_gupy_job(raw_job: dict) -> dict:
     """Formata o JSON retornado pela Gupy para o formato completo do nosso banco de dados."""
     title = raw_job.get("name", "Vaga Gupy")
@@ -164,7 +197,7 @@ def parse_gupy_job(raw_job: dict) -> dict:
 
     # Tipo de contrato & duração
     raw_type = raw_job.get("type", "")
-    contract_type = "Estágio" if "intern" in raw_type.lower() or "estagio" in raw_type.lower() else (raw_type or "Estágio")
+    contract_type = "Estágio" if is_gupy_internship(raw_job) else _CONTRACT_LABELS.get(raw_type, "Outro")
     duration_months = parse_duration_months(f"{title} {description}")
 
     return {
@@ -207,10 +240,12 @@ async def _enrich_job_html(client: httpx.AsyncClient, job: dict) -> dict:
     return job
 
 async def run_gupy_scraper(limit: int = 500) -> list[dict]:
-    import asyncio
     from src.services.job_validator import validate_job, safe_str
     raw_jobs = await fetch_gupy_jobs(limit=limit)
-    parsed_jobs = [parse_gupy_job(job) for job in raw_jobs]
+    internships = [job for job in raw_jobs if is_gupy_internship(job)]
+    if len(internships) < len(raw_jobs):
+        logger.info("Gupy: %d vagas que não são de estágio ignoradas.", len(raw_jobs) - len(internships))
+    parsed_jobs = [parse_gupy_job(job) for job in internships]
     
     # 1. Filtra preliminarmente apenas chaves básicas para enriquecimento
     candidates = [
@@ -220,10 +255,15 @@ async def run_gupy_scraper(limit: int = 500) -> list[dict]:
 
     # 2. Enriquece concorrentemente com a descrição completa do HTML nativo da Gupy
     if candidates:
-        print(f"[Gupy Scraper] Buscando HTML nativo de {len(candidates)} vagas...")
+        logger.info("Gupy: buscando a descrição completa de %d vagas...", len(candidates))
+        semaphore = asyncio.Semaphore(HTML_CONCURRENCY)
+
+        async def enrich(client: httpx.AsyncClient, job: dict) -> dict:
+            async with semaphore:
+                return await _enrich_job_html(client, job)
+
         async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
-            tasks = [_enrich_job_html(client, j) for j in candidates]
-            candidates = await asyncio.gather(*tasks)
+            candidates = await asyncio.gather(*(enrich(client, j) for j in candidates))
 
     # 3. Valida a qualidade final das vagas com a descrição preenchida
     valid_jobs = []
@@ -232,25 +272,10 @@ async def run_gupy_scraper(limit: int = 500) -> list[dict]:
         if is_valid:
             valid_jobs.append(j)
         else:
-            print(f"[Gupy Scraper] Vaga '{safe_str(j.get('title'))}' descartada: {reason}")
+            logger.info("Gupy: vaga '%s' descartada: %s", safe_str(j.get('title')), reason)
 
+    logger.info("Gupy: %d vagas válidas.", len(valid_jobs))
     return valid_jobs
-
-
-GUPY_COMPANIES_URL = "https://employability-portal.gupy.io/api/v1/jobs/companies"
-
-async def fetch_gupy_companies(query: str = "estagio", limit: int = 1000) -> list[dict]:
-    """Busca empresas com vagas de estágio na Gupy."""
-    params = {"jobName": query, "limit": limit, "sortBy": "company", "sortOrder": "asc"}
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        try:
-            resp = await client.get(GUPY_COMPANIES_URL, params=params)
-            resp.raise_for_status()
-            data = resp.json()
-            return data.get("data", [])
-        except Exception as exc:
-            print(f"[Gupy Companies] Erro ao buscar empresas: {exc}")
-            return []
 
 
 GUPY_VAGAJA_API_URL = "https://candidato-ja.api.gupy.io/api/public/jobs"
