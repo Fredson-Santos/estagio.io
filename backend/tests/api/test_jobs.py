@@ -531,3 +531,35 @@ async def test_sitemap_lists_only_active_jobs(client, db_session):
     assert ids == {str(jobs[0].id), str(jobs[1].id)}
     assert response.json()[0]["title"] == "Estágio"
     assert response.json()[0]["company"] == "ACME"
+
+
+async def _seed_companies(db_session):
+    from app.db.models import Job, Source
+    from estagio_shared.taxonomy import JobArea, JobModality, JobStatus, SourceStatus
+
+    source = Source(name="Gupy", type="api", base_url="https://gupy.io", status=SourceStatus.ACTIVE)
+    db_session.add(source)
+    await db_session.flush()
+    rows = [("PIRELLI PNEUS LTDA", True), ("PIRELLI PNEUS LTDA", True), ("Pirelli", True), ("ACME", True), ("ACME", False)]
+    db_session.add_all([
+        Job(title="Estágio", company=name, location="Campinas, SP", modality=JobModality.ONSITE,
+            area=JobArea.OUTROS, source_url=f"https://x/c{i}", source_id=f"c{i}", source_uuid=source.id,
+            status=JobStatus.ACTIVE if active else JobStatus.CLOSED, is_active=active)
+        for i, (name, active) in enumerate(rows)
+    ])
+    await db_session.commit()
+
+
+async def test_list_companies_counts_active_jobs(client, db_session):
+    await _seed_companies(db_session)
+    response = await client.get("/api/v1/jobs/companies")
+    assert response.status_code == 200
+    assert {r["company"]: r["count"] for r in response.json()} == {"PIRELLI PNEUS LTDA": 2, "Pirelli": 1, "ACME": 1}
+
+
+async def test_list_jobs_filters_by_company_spellings(client, db_session):
+    await _seed_companies(db_session)
+    response = await client.get("/api/v1/jobs", params=[("company", "PIRELLI PNEUS LTDA"), ("company", "Pirelli")])
+    assert response.json()["total"] == 3
+    response = await client.get("/api/v1/jobs", params={"company": "ACME"})
+    assert response.json()["total"] == 1

@@ -11,7 +11,7 @@ from uuid import UUID
 
 from app.db.database import get_db
 from app.db.models import Job, JobClick, Source
-from app.schemas.job import JobFacetsResponse, JobResponse, PaginatedJobResponse, JobUpdate, SitemapJob
+from app.schemas.job import CompanyCount, JobFacetsResponse, JobResponse, PaginatedJobResponse, JobUpdate, SitemapJob
 from app.schemas.platform import PlatformResponse
 from estagio_shared.taxonomy import JobArea, JobModality, JobStatus
 from app.core.rate_limit import limiter
@@ -83,6 +83,7 @@ async def list_jobs(
     location: Optional[str] = None,
     modality: Optional[JobModality] = None,
     platform: Optional[str] = Query(None, description="Slug ou nome (parcial) da plataforma"),
+    company: Optional[list[str]] = Query(None, description="Nome exato da empresa; repita para várias grafias"),
     skip: int = Query(0, ge=0),
     limit: int = Query(20, ge=1, le=100),
     featured: bool = Query(False),
@@ -116,6 +117,11 @@ async def list_jobs(
             ).params(loc=f"%{safe_loc}%")
         else:
             query = query.where(Job.location.ilike(f"%{safe_loc}%", escape="\\"))
+
+    if company:
+        names = [c.strip() for c in company if c and c.strip()][:20]
+        if names:
+            query = query.where(Job.company.in_(names))
 
     if featured:
         query = query.where(Job.is_featured == True)
@@ -181,6 +187,19 @@ async def sitemap_jobs(request: Request, db: AsyncSession = Depends(get_db)):
         {"id": job_id, "title": title, "company": company, "posted_at": posted_at}
         for job_id, title, company, posted_at in result.all()
     ]
+
+
+@router.get("/companies", response_model=list[CompanyCount])
+@limiter.limit("60/minute")
+async def list_companies(request: Request, db: AsyncSession = Depends(get_db)):
+    """Vagas ativas por empresa (nome como vem da fonte). Base das páginas /empresa/<slug>."""
+    result = await db.execute(
+        select(Job.company, func.count())
+        .where(Job.is_active == True)
+        .group_by(Job.company)
+        .order_by(func.count().desc())
+    )
+    return [{"company": name, "count": count} for name, count in result.all()]
 
 
 @router.get("/facets", response_model=JobFacetsResponse)

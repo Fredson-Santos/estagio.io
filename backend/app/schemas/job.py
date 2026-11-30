@@ -76,3 +76,8 @@ class SitemapJob(BaseModel):
     title: str
     company: str
     posted_at: Optional[datetime] = None
+
+
+class CompanyCount(BaseModel):
+    company: str
+    count: int
