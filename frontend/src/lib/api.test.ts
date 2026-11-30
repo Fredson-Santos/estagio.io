@@ -47,3 +47,24 @@ describe('repasse do IP ao backend', () => {
     expect(fetchMock.mock.calls[0][0]).toContain('/api/v1/jobs/a%2F..%2Fadmin');
   });
 });
+
+describe('nova tentativa em falha de conexão', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('repete uma vez quando o backend fecha a conexão reaproveitada', async () => {
+    const fetchMock = vi.fn()
+      .mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'x' }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(fetchJob('x')).resolves.toEqual({ id: 'x' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('não repete em timeout', async () => {
+    const timeout = Object.assign(new Error('timeout'), { name: 'TimeoutError' });
+    const fetchMock = vi.fn().mockRejectedValue(timeout);
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(fetchJob('x')).rejects.toThrow('timeout');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});

@@ -36,13 +36,26 @@ function backendHeaders(clientIp?: string): Record<string, string> {
   return headers;
 }
 
+/**
+ * GET ao backend com uma nova tentativa em falha de conexão.
+ * O pool do Node reaproveita conexões ociosas; se o uvicorn fechar uma delas no mesmo
+ * instante, o fetch falha com "other side closed" e a página viraria 503 à toa.
+ * Timeout não é repetido (o backend está lento, insistir só piora).
+ */
+async function backendGet(url: string, headers: Record<string, string>): Promise<Response> {
+  try {
+    return await fetch(url, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  } catch (e) {
+    const name = (e as Error).name;
+    if (name === 'TimeoutError' || name === 'AbortError') throw e;
+    return fetch(url, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  }
+}
+
 export async function fetchJobs(path: string, clientIp?: string): Promise<JobListResponse> {
   const backendUrl = getBackendUrl();
   const url = `${backendUrl}/api/v1${path}`;
-  const response = await fetch(url, {
-    headers: backendHeaders(clientIp),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  });
+  const response = await backendGet(url, backendHeaders(clientIp));
   if (!response.ok) {
     throw new Error(`Backend ${response.status}`);
   }
@@ -52,10 +65,7 @@ export async function fetchJobs(path: string, clientIp?: string): Promise<JobLis
 export async function fetchJob(id: string, clientIp?: string): Promise<Job> {
   const backendUrl = getBackendUrl();
   const url = `${backendUrl}/api/v1/jobs/${encodeURIComponent(id)}`;
-  const response = await fetch(url, {
-    headers: backendHeaders(clientIp),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  });
+  const response = await backendGet(url, backendHeaders(clientIp));
   if (!response.ok) {
     throw new Error(`Backend ${response.status}`);
   }
@@ -65,10 +75,7 @@ export async function fetchJob(id: string, clientIp?: string): Promise<Job> {
 export async function fetchPlatforms(clientIp?: string): Promise<PlatformResponse[]> {
   const backendUrl = getBackendUrl();
   const url = `${backendUrl}/api/v1/jobs/platforms`;
-  const response = await fetch(url, {
-    headers: backendHeaders(clientIp),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  });
+  const response = await backendGet(url, backendHeaders(clientIp));
   if (!response.ok) return [];
   return (await response.json()) as PlatformResponse[];
 }
