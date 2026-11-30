@@ -70,7 +70,7 @@ Hoje só a vaga individual ranqueia. Faltam páginas para buscas como "estágio 
   - 2.728 cliques e 53 mil impressões em 90 dias, saindo de cerca de 5 para 686 cliques por semana. Quase tudo vem das páginas de vaga (2.848 com impressões).
   - Intenção das consultas: empresa (cerca de 18,7 mil impressões) muito à frente de área (cerca de 2,8 mil) e de cidade (cerca de 200).
   - Muitas buscas são por **curso** que hoje cai em "Outros": pedagogia, enfermagem, jornalismo, arquitetura, farmácia, psicologia, letras (posições 5–9).
-- [ ] **Landing pages por curso** (`/estagio/pedagogia`, `/estagio/enfermagem`…), a partir de busca no título/descrição, para as consultas acima.
+- [X] **Landing pages por curso:** 24 cursos (pedagogia, enfermagem, farmácia, arquitetura, jornalismo, engenharias…) em `/estagio/<curso>`, `/estagio/<curso>/<cidade>` e `/estagio/<curso>/remoto`. A vaga é do curso quando o título cita o curso ou a descrição pede o curso ("cursando Pedagogia"); citação solta não conta. Os cursos são calculados na ingestão e gravados em `jobs.courses` (migration `0006`, que preenche as vagas existentes): calcular na consulta levava cerca de 45s. Com os dados locais, o sitemap foi de 165 para 289 landing pages.
 - [ ] **Corrigir os filtros da listagem:** ~~enviar `area`~~ (feito na Fase 1), remover `type` (ignorado pelo backend; `company` agora é aplicado), ordenar no backend em vez de só na página atual e validar `page`.
 
 **Métrica:** páginas indexadas, impressões de consultas novas e cliques em páginas fora de `/vagas/<id>`.
