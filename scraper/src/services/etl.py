@@ -1,9 +1,11 @@
 import logging
+import time
 from dataclasses import dataclass, field
 
 from sqlalchemy.future import select
 from src.db.database import AsyncSessionLocal
-from src.db.models import CompanyLogo, ScrapedJob, Source
+from src.db.models import CompanyLogo, ScrapedJob, ScrapeRun, Source
+from src.scrapers.result import is_complete, raw_count
 from estagio_shared.taxonomy import SourceStatus
 from src.scrapers.gupy import run_gupy_scraper, run_gupy_vagaja_scraper
 from src.scrapers.eureca import run_eureca_scraper
@@ -20,6 +22,9 @@ logger = logging.getLogger(__name__)
 # Gupy, Eureca e Abler ficam de fora: coleta paginada com limite ou hoje quebrada.
 RECONCILE_HOSTS: dict[str, str] = {
     "Cia de Estágios": "ciadeestagios.com.br",
+    # Só são reconciliadas quando a coleta da execução foi completa (ScrapedJobs.complete)
+    "Eureca": "app.eureca.me",
+    "Abler": "abler.in",
 }
 
 
@@ -28,6 +33,10 @@ class PipelineResult:
     totals: dict[str, int] = field(default_factory=dict)
     # URLs válidas vistas na origem nesta execução, por plataforma
     seen_urls: dict[str, list[str]] = field(default_factory=dict)
+    # Plataformas cuja listagem foi lida inteira (só essas podem ser reconciliadas)
+    complete: dict[str, bool] = field(default_factory=dict)
+    # Métricas por plataforma: raw, valid, new, complete, seconds, error
+    stats: dict[str, dict] = field(default_factory=dict)
 
 
 async def get_or_create_source(session, name: str, base_url: str, source_type: str = "json") -> Source:
@@ -172,29 +181,49 @@ async def run_pipeline() -> PipelineResult:
         scrapers = [
             ("Cia de Estágios", run_ciadeestagios_scraper, {}),
             ("Eureca", run_eureca_scraper, {"limit": 2000}),
-            ("Gupy", run_gupy_scraper, {"limit": 2000}),
+            ("Gupy", run_gupy_scraper, {"limit": 2000, "known_urls": existing_urls}),
             ("Gupy Vaga-Já", run_gupy_vagaja_scraper, {"limit": 500}),
             ("Abler", run_abler_scraper, {}),
         ]
         for platform, scraper, kwargs in scrapers:
             logger.info("Buscando vagas em %s...", platform)
+            started = time.monotonic()
+            error = None
             try:
                 jobs = await scraper(**kwargs)
-            except Exception:
+            except Exception as exc:
                 logger.exception("Falha no scraper %s", platform)
                 jobs = []
+                error = f"{type(exc).__name__}: {exc}"[:500]
             logger.info("Encontradas %d vagas válidas em %s.", len(jobs), platform)
             if not jobs:
-                logger.warning("Plataforma %s não retornou vagas nesta execução.", platform)
+                # Em nível de erro: Gupy e Eureca passaram meses zeradas sem ninguém notar
+                logger.error("FONTE ZERADA: %s não retornou vagas válidas nesta execução.", platform)
             result.seen_urls[platform] = _seen(jobs)
+            result.complete[platform] = is_complete(jobs)
             result.totals[platform] = await _ingest_jobs(
                 session, jobs, sources[platform], existing_jobs, existing_urls, platform
             )
+            stats = {
+                "raw": raw_count(jobs),
+                "valid": len(jobs),
+                "new": result.totals[platform],
+                "complete": result.complete[platform],
+                "seconds": round(time.monotonic() - started, 1),
+                "error": error,
+            }
+            result.stats[platform] = stats
+            session.add(ScrapeRun(platform=platform, **stats))
 
         total_added = sum(result.totals.values())
         # Sempre: além das vagas novas, há logos gravados e vagas antigas com logo atualizado
         await session.commit()
 
     logger.info("Finalizado pipeline ETL. Total de novas vagas adicionadas: %d", total_added)
-    logger.info("Resumo: %s", result.totals)
+    for platform, st in result.stats.items():
+        logger.info(
+            "Fonte %-16s brutas=%-5d válidas=%-5d novas=%-5d completa=%-5s %.0fs%s",
+            platform, st["raw"], st["valid"], st["new"], st["complete"], st["seconds"],
+            f" erro={st['error']}" if st["error"] else "",
+        )
     return result

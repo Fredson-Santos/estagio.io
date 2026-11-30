@@ -147,3 +147,26 @@ async def test_etl_job_skips_when_already_running():
         mock_run.assert_not_called()
     finally:
         m._etl_lock.release()
+
+
+def test_stats_endpoint_requires_auth(client):
+    assert client.get("/stats").status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_stats_endpoint_lists_recent_runs(tmp_path, monkeypatch):
+    from src.config import settings
+    monkeypatch.setattr(settings, "BACKEND_API_KEY", "secret-key")
+    from src.db.database import engine, Base, AsyncSessionLocal
+    from src.db.models import ScrapeRun
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
+        await conn.run_sync(Base.metadata.create_all)
+    async with AsyncSessionLocal() as session:
+        session.add(ScrapeRun(platform="Gupy", raw=1555, valid=1537, new=12, complete=True, seconds=95.0))
+        await session.commit()
+
+    response = TestClient(create_app()).get("/stats", headers={"X-Admin-Key": "secret-key"})
+    assert response.status_code == 200
+    row = response.json()[0]
+    assert (row["platform"], row["raw"], row["valid"], row["new"], row["complete"]) == ("Gupy", 1555, 1537, 12, True)

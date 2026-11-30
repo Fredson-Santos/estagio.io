@@ -5,6 +5,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     Enum as SQLEnum,
+    Float,
     ForeignKey,
     Integer,
     LargeBinary,
@@ -84,3 +85,18 @@ class CompanyLogo(Base):
     data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     synced: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class ScrapeRun(Base):
+    """Métricas de cada fonte em cada execução do ETL (para notar fonte zerada ou quebrada)."""
+    __tablename__ = "scrape_runs"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    platform: Mapped[str] = mapped_column(String(100), nullable=False)
+    raw: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    valid: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    new: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    complete: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    seconds: Mapped[float] = mapped_column(Float, default=0, nullable=False)
+    error: Mapped[str] = mapped_column(String(500), nullable=True)

@@ -468,3 +468,76 @@ async def test_fetch_gupy_uses_portal_endpoint_and_stops_on_empty_page():
     assert len(jobs) == 200
     assert len(calls) == 3
     assert all(str(c.url).startswith("https://portal.gupy.io/api/job-search/jobs?") for c in calls)
+
+
+@pytest.mark.asyncio
+async def test_gupy_marks_complete_and_skips_known_pages():
+    import httpx
+    from unittest.mock import patch
+    from src.scrapers import gupy
+
+    page_requests = []
+
+    def handler(req):
+        if "api/job-search/jobs" in str(req.url):
+            offset = int(req.url.params["offset"])
+            items = [] if offset else [
+                {"id": i, "name": f"Estágio {i}", "careerPageName": "ACME", "city": "São Paulo", "state": "São Paulo",
+                 "workplaceType": "on-site", "description": "Descrição da vaga de estágio com bastante texto. " * 3,
+                 "jobUrl": f"https://acme.gupy.io/jobs/{i}", "type": "vacancy_type_internship",
+                 "publishedDate": "2026-11-29T00:00:00.000Z"}
+                for i in (1, 2)
+            ]
+            return httpx.Response(200, json={"data": items})
+        page_requests.append(str(req.url))
+        return httpx.Response(200, text="<html></html>")
+
+    real = httpx.AsyncClient
+    with patch.object(gupy.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler))), \
+         patch.object(gupy, "PAGE_DELAY", 0):
+        jobs = await gupy.run_gupy_scraper(limit=2000, known_urls={"https://acme.gupy.io/jobs/1"})
+
+    assert jobs.complete is True
+    assert jobs.raw == 2
+    assert len(jobs) == 2  # a conhecida continua na lista (conta como vista)
+    assert page_requests == ["https://acme.gupy.io/jobs/2"]  # só a nova teve a página buscada
+
+
+@pytest.mark.asyncio
+async def test_gupy_listing_hitting_the_limit_is_incomplete():
+    import httpx
+    from unittest.mock import patch
+    from src.scrapers import gupy
+
+    def handler(req):
+        offset = int(req.url.params["offset"])
+        return httpx.Response(200, json={"data": [{"id": offset + i} for i in range(100)]})
+
+    real = httpx.AsyncClient
+    with patch.object(gupy.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler))), \
+         patch.object(gupy, "PAGE_DELAY", 0):
+        raw = await gupy.fetch_gupy_jobs(limit=200)
+    assert len(raw) == 200
+    assert raw.complete is False
+
+
+@pytest.mark.asyncio
+async def test_abler_reads_until_last_page():
+    import httpx
+    from unittest.mock import patch
+    from src.scrapers import abler
+
+    pages = []
+
+    def handler(req):
+        if req.url.path.startswith("/vagas"):
+            return httpx.Response(200, headers={"set-cookie": "__pgt=tok; Path=/"})
+        page = int(req.url.params["page"])
+        pages.append(page)
+        return httpx.Response(200, json={"data": [{"id": page}], "meta": {"last": 3}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://candidatos.abler.com.br") as client:
+        with patch.object(abler, "REQUEST_DELAY", 0):
+            items = await abler._fetch_abler_vacancies(client)
+    assert pages == [1, 2, 3]
+    assert items.complete is True and items.raw == 3

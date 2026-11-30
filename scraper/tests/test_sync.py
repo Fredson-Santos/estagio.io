@@ -182,3 +182,21 @@ async def test_sync_sends_logos_before_jobs(setup_scraper_db):
     async with AsyncSessionLocal() as session:
         logo = (await session.execute(select(CompanyLogo))).scalars().one()
         assert logo.synced is True
+
+
+@pytest.mark.asyncio
+async def test_reconcile_skips_platforms_with_incomplete_collection():
+    seen = {"Cia de Estágios": ["https://a"], "Abler": ["https://b"]}
+    hosts = {"Cia de Estágios": "ciadeestagios.com.br", "Abler": "abler.in"}
+
+    def fake_post(url, json, headers):
+        return _ok({"updated": len(json["urls"])} if url.endswith("/seen") else {"expired": 3})
+
+    with patch("httpx.AsyncClient.post", side_effect=fake_post) as mock_post:
+        summary = await report_seen_and_reconcile(
+            "http://b", "k", seen, hosts, 72, {"Cia de Estágios": True, "Abler": False}
+        )
+    expired_hosts = [c.kwargs["json"]["host"] for c in mock_post.call_args_list if c.args[0].endswith("/expire-stale")]
+    # Abler parou no meio: fechar as vagas "sumidas" fecharia vagas abertas
+    assert expired_hosts == ["ciadeestagios.com.br"]
+    assert summary["expired"] == {"Cia de Estágios": 3}

@@ -8,6 +8,7 @@ from bs4 import BeautifulSoup
 from estagio_shared.taxonomy import JobArea, JobModality
 from src.scrapers.gupy import _guess_area
 from src.services.base import normalize_location
+from src.scrapers.result import ScrapedJobs, is_complete
 from src.services.job_validator import trunc
 
 logger = logging.getLogger(__name__)
@@ -18,9 +19,10 @@ EURECA_OPPORTUNITIES_URL = "https://candidate-api.eureca.me/opportunities"
 EURECA_OPPORTUNITY_DETAIL_URL = "https://candidate-api.eureca.me/opportunities/{opp_id}"
 
 
-async def fetch_eureca_jobs(limit: int = 200) -> list[dict]:
-    """Busca vagas na Eureca usando a API."""
+async def fetch_eureca_jobs(limit: int = 200) -> ScrapedJobs:
+    """Busca vagas na Eureca usando a API. `complete` indica que a listagem foi lida até o fim."""
     all_jobs = []
+    complete = False
     chunk_size = 50
 
     async with httpx.AsyncClient(timeout=15.0) as client:
@@ -38,11 +40,15 @@ async def fetch_eureca_jobs(limit: int = 200) -> list[dict]:
                 total_count = data.get("total", data.get("totalCount", 0))
 
                 if not jobs:
+                    complete = True
                     break
 
                 all_jobs.extend(jobs)
 
-                if len(jobs) < chunk_size or len(all_jobs) >= limit or page * chunk_size >= total_count:
+                if len(all_jobs) >= limit:
+                    break
+                if len(jobs) < chunk_size or page * chunk_size >= total_count:
+                    complete = True
                     break
 
                 page += 1
@@ -51,7 +57,7 @@ async def fetch_eureca_jobs(limit: int = 200) -> list[dict]:
                 logger.warning("Eureca: erro ao buscar a listagem na página %d: %s", page, exc)
                 break
 
-    return all_jobs[:limit]
+    return ScrapedJobs(all_jobs[:limit], raw=len(all_jobs[:limit]), complete=complete)
 
 
 async def _fetch_eureca_detail(client: httpx.AsyncClient, opp_id: str) -> dict:
@@ -177,7 +183,7 @@ def parse_eureca_job(item: dict, detail: dict | None = None) -> dict:
     }
 
 
-async def run_eureca_scraper(limit: int = 50) -> list[dict]:
+async def run_eureca_scraper(limit: int = 50) -> ScrapedJobs:
     """Pipeline completo: fetch vagas + fetch detalhes concorrente + parse + validate."""
     from src.services.job_validator import validate_job, safe_str
 
@@ -207,4 +213,4 @@ async def run_eureca_scraper(limit: int = 50) -> list[dict]:
             logger.info("Eureca: vaga '%s' descartada: %s", safe_str(j.get('title')), reason)
 
     logger.info("Eureca: %d vagas válidas.", len(valid_jobs))
-    return valid_jobs
+    return ScrapedJobs(valid_jobs, raw=len(raw_jobs), complete=is_complete(raw_jobs))

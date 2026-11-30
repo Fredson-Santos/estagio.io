@@ -147,6 +147,7 @@ async def report_seen_and_reconcile(
     seen_urls: dict[str, list[str]],
     reconcile_hosts: dict[str, str],
     stale_after_hours: int,
+    complete: dict[str, bool] | None = None,
 ) -> dict:
     """Informa ao backend as URLs vistas e fecha vagas sumidas das plataformas reconciliáveis.
 
@@ -170,6 +171,10 @@ async def report_seen_and_reconcile(
             for platform, host in reconcile_hosts.items():
                 if not seen_urls.get(platform):
                     logger.warning("Reconciliação de %s ignorada: nenhuma vaga coletada.", platform)
+                    continue
+                # Coleta parcial (erro no meio, limite de páginas) faria vagas abertas parecerem sumidas
+                if complete is not None and not complete.get(platform):
+                    logger.warning("Reconciliação de %s ignorada: coleta incompleta.", platform)
                     continue
                 resp = await client.post(
                     f"{base}/api/v1/expire-stale",

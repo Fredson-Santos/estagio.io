@@ -112,3 +112,34 @@ async def test_pipeline_survives_scraper_exception(scraper_db):
     result = await _run(gupy=RuntimeError("API mudou"), cia=[_job("https://app.ciadeestagios.com.br/vagas/2")])
     assert result.seen_urls["Gupy"] == []
     assert result.totals["Cia de Estágios"] == 1
+
+
+@pytest.mark.asyncio
+async def test_pipeline_records_stats_and_completeness(scraper_db, caplog):
+    from src.scrapers.result import ScrapedJobs
+    from src.db.database import AsyncSessionLocal
+    from src.db.models import ScrapeRun
+
+    cia = ScrapedJobs([_job("https://app.ciadeestagios.com.br/vagas/1")], raw=3, complete=True)
+    with caplog.at_level("ERROR"):
+        result = await _run(cia=cia, abler=ScrapedJobs([], raw=0, complete=False))
+
+    assert result.complete["Cia de Estágios"] is True
+    assert result.complete["Abler"] is False
+    assert result.stats["Cia de Estágios"] | {"seconds": 0} == {
+        "raw": 3, "valid": 1, "new": 1, "complete": True, "seconds": 0, "error": None,
+    }
+    # Lista comum (sem métricas) conta como coleta incompleta
+    assert result.complete["Gupy"] is False
+    assert "FONTE ZERADA: Abler" in caplog.text
+
+    async with AsyncSessionLocal() as session:
+        runs = (await session.execute(select(ScrapeRun))).scalars().all()
+    assert {r.platform for r in runs} == {"Cia de Estágios", "Eureca", "Gupy", "Gupy Vaga-Já", "Abler"}
+
+
+@pytest.mark.asyncio
+async def test_pipeline_records_scraper_exception(scraper_db):
+    result = await _run(gupy=RuntimeError("API fora"))
+    assert result.stats["Gupy"]["error"] == "RuntimeError: API fora"
+    assert result.stats["Gupy"]["valid"] == 0

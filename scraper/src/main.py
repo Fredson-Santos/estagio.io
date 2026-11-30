@@ -9,12 +9,12 @@ from datetime import datetime, timedelta, timezone
 import logging
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI, Header, HTTPException, status
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 import uvicorn
 
 from src.config import settings
 from src.db.database import AsyncSessionLocal, engine, Base
-from src.db.models import ScrapedJob
+from src.db.models import ScrapedJob, ScrapeRun
 from src.services.etl import RECONCILE_HOSTS, run_pipeline
 from src.services.sync import (
     fetch_active_urls,
@@ -63,6 +63,7 @@ async def _etl_job():
                 result.seen_urls,
                 RECONCILE_HOSTS,
                 settings.STALE_AFTER_HOURS,
+                result.complete,
             )
         except Exception:
             logger.exception("Falha ao executar o pipeline ETL agendado/disparado")
@@ -78,8 +79,15 @@ async def _cleanup_job():
                 ScrapedJob.scraped_at < cutoff
             )
             result = await session.execute(stmt)
+            # Métricas das execuções: 90 dias bastam para ver tendência e quando uma fonte quebrou
+            runs = await session.execute(
+                delete(ScrapeRun).where(ScrapeRun.started_at < datetime.now(timezone.utc) - timedelta(days=90))
+            )
             await session.commit()
-            logger.info("Cleanup: %d vagas sincronizadas antigas foram removidas.", result.rowcount)
+            logger.info(
+                "Cleanup: %d vagas sincronizadas antigas e %d métricas antigas removidas.",
+                result.rowcount, runs.rowcount,
+            )
     except Exception:
         logger.exception("Falha ao executar o cleanup_job")
 
@@ -110,8 +118,7 @@ def create_app() -> FastAPI:
     def health():
         return {"status": "ok"}
 
-    @app.post("/run", status_code=status.HTTP_202_ACCEPTED)
-    async def run(x_admin_key: str | None = Header(None, alias="X-Admin-Key")):
+    def _require_admin(x_admin_key: str | None) -> None:
         import hmac as _hmac
         expected_key = settings.BACKEND_API_KEY
         if not expected_key:
@@ -121,6 +128,34 @@ def create_app() -> FastAPI:
             )
         if not x_admin_key or not _hmac.compare_digest(x_admin_key, expected_key):
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Não autorizado")
+
+    @app.get("/stats")
+    async def stats(limit: int = 50, x_admin_key: str | None = Header(None, alias="X-Admin-Key")):
+        """Métricas das últimas execuções por fonte (brutas, válidas, novas, completa, tempo, erro)."""
+        _require_admin(x_admin_key)
+        async with AsyncSessionLocal() as session:
+            runs = (
+                await session.execute(
+                    select(ScrapeRun).order_by(ScrapeRun.started_at.desc()).limit(max(1, min(limit, 500)))
+                )
+            ).scalars().all()
+        return [
+            {
+                "started_at": r.started_at.isoformat() if r.started_at else None,
+                "platform": r.platform,
+                "raw": r.raw,
+                "valid": r.valid,
+                "new": r.new,
+                "complete": r.complete,
+                "seconds": r.seconds,
+                "error": r.error,
+            }
+            for r in runs
+        ]
+
+    @app.post("/run", status_code=status.HTTP_202_ACCEPTED)
+    async def run(x_admin_key: str | None = Header(None, alias="X-Admin-Key")):
+        _require_admin(x_admin_key)
 
         if _etl_lock.locked():
             return {"message": "Pipeline já está em execução", "status": "running"}

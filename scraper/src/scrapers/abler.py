@@ -20,6 +20,7 @@ from src.services.base import (
     normalize_location,
     parse_location_obj,
 )
+from src.scrapers.result import ScrapedJobs, is_complete
 from src.services.logos import LogoFile, download_logo
 from src.services.job_validator import (
     parse_duration_months,
@@ -34,7 +35,8 @@ ABLER_CANDIDATE_URL = "https://candidatos.abler.com.br/vagas?q=estagio"
 ABLER_CANDIDATE_API = "https://candidatos.abler.com.br/api/candidate/v2/vacancies"
 
 REQUEST_DELAY = 0.5
-MAX_PAGES = 10
+# Teto de segurança; hoje são ~42 páginas de 50. Coleta completa permite reconciliar a Abler.
+MAX_PAGES = 60
 LOGO_CONCURRENCY = 5
 
 HEADERS = {
@@ -158,8 +160,8 @@ def parse_abler_job(attr: dict, v_id: str, link: str, company: str, logo: str | 
     }
 
 
-async def _fetch_abler_vacancies(client: httpx.AsyncClient) -> list[dict]:
-    """Scraping público: obtém cookie __pgt e usa x-proxy-guard-token."""
+async def _fetch_abler_vacancies(client: httpx.AsyncClient) -> ScrapedJobs:
+    """Scraping público: obtém cookie __pgt e usa x-proxy-guard-token. `complete` = leu até a última página."""
     pgt: str | None = None
     try:
         resp = await client.get(ABLER_CANDIDATE_URL, timeout=10.0)
@@ -169,10 +171,11 @@ async def _fetch_abler_vacancies(client: httpx.AsyncClient) -> list[dict]:
 
     if not pgt:
         logger.warning("Abler: cookie __pgt não encontrado.")
-        return []
+        return ScrapedJobs()
 
     headers = {**HEADERS, "x-proxy-guard-token": pgt}
     all_items: list[dict] = []
+    complete = False
     page = 1
     per_page = 50
 
@@ -186,12 +189,14 @@ async def _fetch_abler_vacancies(client: httpx.AsyncClient) -> list[dict]:
             data = resp.json()
             items = data.get("data", [])
             if not items:
+                complete = True
                 break
             all_items.extend(items)
             logger.info("Abler: página %d — %d vagas", page, len(items))
             meta = data.get("meta", {})
             last_page = meta.get("last", 1)
             if page >= last_page:
+                complete = True
                 break
             page += 1
             await asyncio.sleep(REQUEST_DELAY)
@@ -199,7 +204,9 @@ async def _fetch_abler_vacancies(client: httpx.AsyncClient) -> list[dict]:
             logger.warning("Abler: erro na página %d: %s", page, exc)
             break
 
-    return all_items
+    if not complete:
+        logger.warning("Abler: coleta incompleta (%d vagas, parou na página %d).", len(all_items), page)
+    return ScrapedJobs(all_items, raw=len(all_items), complete=complete)
 
 
 async def _download_logos(client: httpx.AsyncClient, logo_urls: dict[str, str]) -> dict[str, LogoFile]:
@@ -222,7 +229,7 @@ def _item_attrs(item) -> dict:
     return attr or item
 
 
-async def run_abler_scraper() -> list[dict]:
+async def run_abler_scraper() -> ScrapedJobs:
     from src.services.job_validator import validate_job, safe_str
 
     async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
@@ -262,4 +269,4 @@ async def run_abler_scraper() -> list[dict]:
             logger.warning("[Abler] Erro ao processar vaga %s: %s", v_id, exc)
 
     logger.info("Abler: %d vagas válidas.", len(valid_jobs))
-    return valid_jobs
+    return ScrapedJobs(valid_jobs, raw=len(raw_items), complete=is_complete(raw_items))

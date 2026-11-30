@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import httpx
 
 from estagio_shared.taxonomy import JobArea, JobModality
+from src.scrapers.result import ScrapedJobs, is_complete
 from src.services.base import normalize_location
 from src.services.job_validator import trunc
 
@@ -18,11 +19,15 @@ PAGE_DELAY = 0.3
 # Páginas das vagas buscadas ao mesmo tempo no enriquecimento (são centenas)
 HTML_CONCURRENCY = 8
 
-async def fetch_gupy_jobs(query: str = "estágio", limit: int = 2000) -> list[dict]:
-    """Busca vagas de estágio na Gupy usando a API pública (Portal)."""
+async def fetch_gupy_jobs(query: str = "estágio", limit: int = 2000) -> ScrapedJobs:
+    """Busca vagas de estágio na Gupy usando a API pública (Portal).
+
+    `complete` só é verdadeiro quando a paginação chegou à página vazia (sem erro e sem bater no limite).
+    """
     all_jobs = []
     chunk_size = 100
-    
+    complete = False
+
     async with httpx.AsyncClient(timeout=15.0) as client:
         for offset in range(0, limit, chunk_size):
             params = {
@@ -37,6 +42,7 @@ async def fetch_gupy_jobs(query: str = "estágio", limit: int = 2000) -> list[di
                 jobs = data.get("data", [])
                 
                 if not jobs:
+                    complete = True
                     break
 
                 all_jobs.extend(jobs)
@@ -50,7 +56,9 @@ async def fetch_gupy_jobs(query: str = "estágio", limit: int = 2000) -> list[di
     logger.info("Gupy: %d vagas recebidas da listagem.", len(all_jobs))
     if not all_jobs:
         logger.warning("Gupy: listagem vazia; confira se a API mudou.")
-    return all_jobs
+    elif not complete:
+        logger.warning("Gupy: listagem incompleta (%d vagas; limite %d ou erro).", len(all_jobs), limit)
+    return ScrapedJobs(all_jobs, raw=len(all_jobs), complete=complete)
 
 def _map_modality(workplace_type: str) -> JobModality:
     mapping = {
@@ -239,8 +247,11 @@ async def _enrich_job_html(client: httpx.AsyncClient, job: dict) -> dict:
         pass
     return job
 
-async def run_gupy_scraper(limit: int = 500) -> list[dict]:
+async def run_gupy_scraper(limit: int = 500, known_urls: set[str] | None = None) -> ScrapedJobs:
+    """Coleta a Gupy. Vagas em `known_urls` já estão no banco: não buscamos a página delas de novo
+    (antes eram ~1.500 páginas a cada 6h); seguem na lista para contar como vistas."""
     from src.services.job_validator import validate_job, safe_str
+    known_urls = known_urls or set()
     raw_jobs = await fetch_gupy_jobs(limit=limit)
     internships = [job for job in raw_jobs if is_gupy_internship(job)]
     if len(internships) < len(raw_jobs):
@@ -253,9 +264,14 @@ async def run_gupy_scraper(limit: int = 500) -> list[dict]:
         if j.get("title") and j.get("company") and j.get("source_url")
     ]
 
-    # 2. Enriquece concorrentemente com a descrição completa do HTML nativo da Gupy
-    if candidates:
-        logger.info("Gupy: buscando a descrição completa de %d vagas...", len(candidates))
+    # 2. Enriquece concorrentemente com a descrição completa do HTML nativo da Gupy (só as novas)
+    to_enrich = [j for j in candidates if j["source_url"] not in known_urls]
+    already_known = [j for j in candidates if j["source_url"] in known_urls]
+    if to_enrich:
+        logger.info(
+            "Gupy: buscando a descrição completa de %d vagas novas (%d já conhecidas).",
+            len(to_enrich), len(already_known),
+        )
         semaphore = asyncio.Semaphore(HTML_CONCURRENCY)
 
         async def enrich(client: httpx.AsyncClient, job: dict) -> dict:
@@ -263,7 +279,8 @@ async def run_gupy_scraper(limit: int = 500) -> list[dict]:
                 return await _enrich_job_html(client, job)
 
         async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
-            candidates = await asyncio.gather(*(enrich(client, j) for j in candidates))
+            to_enrich = await asyncio.gather(*(enrich(client, j) for j in to_enrich))
+    candidates = [*to_enrich, *already_known]
 
     # 3. Valida a qualidade final das vagas com a descrição preenchida
     valid_jobs = []
@@ -275,7 +292,7 @@ async def run_gupy_scraper(limit: int = 500) -> list[dict]:
             logger.info("Gupy: vaga '%s' descartada: %s", safe_str(j.get('title')), reason)
 
     logger.info("Gupy: %d vagas válidas.", len(valid_jobs))
-    return valid_jobs
+    return ScrapedJobs(valid_jobs, raw=len(raw_jobs), complete=is_complete(raw_jobs))
 
 
 GUPY_VAGAJA_API_URL = "https://candidato-ja.api.gupy.io/api/public/jobs"

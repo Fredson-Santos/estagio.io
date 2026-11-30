@@ -7,6 +7,8 @@ import logging
 
 import httpx
 
+from src.scrapers.result import ScrapedJobs
+
 from estagio_shared.taxonomy import JobArea, JobModality
 
 from src.services.base import (
@@ -129,7 +131,7 @@ def parse_ciadeestagios_job(raw: dict) -> dict:
     }
 
 
-async def run_ciadeestagios_scraper() -> list[dict]:
+async def run_ciadeestagios_scraper() -> ScrapedJobs:
     """Pipeline completo: fetch + parse + validate."""
     from src.services.job_validator import validate_job, safe_str
 
@@ -150,4 +152,5 @@ async def run_ciadeestagios_scraper() -> list[dict]:
             )
 
     logger.info("Cia de Estágios: %d vagas válidas.", len(valid_jobs))
-    return valid_jobs
+    # Uma resposta só com todas as vagas abertas: completa se a requisição deu certo
+    return ScrapedJobs(valid_jobs, raw=len(raw_jobs), complete=bool(raw_jobs))
