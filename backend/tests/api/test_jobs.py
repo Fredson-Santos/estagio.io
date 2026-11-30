@@ -474,3 +474,58 @@ async def test_read_job_exposes_deadline_and_salary_range(client, db_session):
     assert data["salary_min_cents"] == 150000
     assert data["salary_max_cents"] == 180000
     assert data["duration_months"] == 12
+
+
+async def test_job_facets_counts_active_jobs_by_area_location_modality(client, db_session):
+    from app.db.models import Job, Source
+    from estagio_shared.taxonomy import JobArea, JobModality, JobStatus, SourceStatus
+    import uuid as _uuid
+
+    source = Source(name="Gupy", type="api", base_url="https://gupy.io", status=SourceStatus.ACTIVE)
+    db_session.add(source)
+    await db_session.flush()
+
+    def job(area, location, modality, active=True):
+        return Job(
+            title="Estágio", company="ACME", location=location, modality=modality, area=area,
+            source_url=f"https://x/{_uuid.uuid4()}", source_id=str(_uuid.uuid4()), source_uuid=source.id,
+            status=JobStatus.ACTIVE if active else JobStatus.CLOSED, is_active=active,
+        )
+
+    db_session.add_all([
+        job(JobArea.TI_SOFTWARE, "São Paulo, SP", JobModality.HYBRID),
+        job(JobArea.TI_SOFTWARE, "São Paulo, SP", JobModality.HYBRID),
+        job(JobArea.TI_SOFTWARE, "Remoto", JobModality.REMOTE),
+        job(JobArea.DIREITO, "São Paulo, SP", JobModality.ONSITE, active=False),
+    ])
+    await db_session.commit()
+
+    response = await client.get("/api/v1/jobs/facets")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["total"] == 3
+    facets = {(i["area"], i["location"], i["modality"]): i["count"] for i in data["items"]}
+    assert facets == {("TI_SOFTWARE", "São Paulo, SP", "HYBRID"): 2, ("TI_SOFTWARE", "Remoto", "REMOTE"): 1}
+
+
+async def test_sitemap_lists_only_active_jobs(client, db_session):
+    from app.db.models import Job, Source
+    from estagio_shared.taxonomy import JobArea, JobModality, JobStatus, SourceStatus
+    import uuid as _uuid
+
+    source = Source(name="Gupy", type="api", base_url="https://gupy.io", status=SourceStatus.ACTIVE)
+    db_session.add(source)
+    await db_session.flush()
+    jobs = [
+        Job(title="Estágio", company="ACME", location="São Paulo, SP", modality=JobModality.HYBRID,
+            area=JobArea.TI_SOFTWARE, source_url=f"https://x/{i}", source_id=str(i), source_uuid=source.id,
+            status=JobStatus.ACTIVE if active else JobStatus.CLOSED, is_active=active)
+        for i, active in enumerate([True, True, False])
+    ]
+    db_session.add_all(jobs)
+    await db_session.commit()
+
+    response = await client.get("/api/v1/jobs/sitemap")
+    assert response.status_code == 200
+    ids = {item["id"] for item in response.json()}
+    assert ids == {str(jobs[0].id), str(jobs[1].id)}

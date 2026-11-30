@@ -11,7 +11,7 @@ from uuid import UUID
 
 from app.db.database import get_db
 from app.db.models import Job, JobClick, Source
-from app.schemas.job import JobResponse, PaginatedJobResponse, JobUpdate
+from app.schemas.job import JobFacetsResponse, JobResponse, PaginatedJobResponse, JobUpdate, SitemapJob
 from app.schemas.platform import PlatformResponse
 from estagio_shared.taxonomy import JobArea, JobModality, JobStatus
 from app.core.rate_limit import limiter
@@ -162,6 +162,45 @@ async def list_jobs(
         "skip": skip,
         "limit": limit
     }
+
+@router.get("/sitemap", response_model=list[SitemapJob])
+@limiter.limit("20/minute")
+async def sitemap_jobs(request: Request, db: AsyncSession = Depends(get_db)):
+    """Id e data de todas as vagas ativas, para o sitemap.
+
+    Uma consulta só: paginar /jobs de 100 em 100 estourava o rate limit do IP do frontend
+    (60/min) com alguns milhares de vagas e deixava o sitemap incompleto.
+    """
+    result = await db.execute(
+        select(Job.id, Job.posted_at).where(Job.is_active == True).order_by(Job.posted_at.desc().nulls_last())
+    )
+    return [{"id": job_id, "posted_at": posted_at} for job_id, posted_at in result.all()]
+
+
+@router.get("/facets", response_model=JobFacetsResponse)
+@limiter.limit("60/minute")
+async def job_facets(request: Request, db: AsyncSession = Depends(get_db)):
+    """Contagem de vagas ativas por área, local e modalidade.
+
+    Base das landing pages (/estagio/ti/sao-paulo-sp): o frontend só gera as combinações
+    com vagas suficientes, sem uma consulta por página.
+    """
+    result = await db.execute(
+        select(Job.area, Job.location, Job.modality, func.count())
+        .where(Job.is_active == True)
+        .group_by(Job.area, Job.location, Job.modality)
+    )
+    items = [
+        {
+            "area": area.value if hasattr(area, "value") else str(area),
+            "location": location,
+            "modality": modality.value if hasattr(modality, "value") else str(modality),
+            "count": count,
+        }
+        for area, location, modality, count in result.all()
+    ]
+    return {"items": items, "total": sum(i["count"] for i in items)}
+
 
 @router.get("/locations", response_model=list[str])
 @limiter.limit("60/minute")

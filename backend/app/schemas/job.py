@@ -57,3 +57,20 @@ class JobUpdate(BaseModel):
     is_active: Optional[bool] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class JobFacet(BaseModel):
+    area: str
+    location: Optional[str] = None
+    modality: str
+    count: int
+
+
+class JobFacetsResponse(BaseModel):
+    items: list[JobFacet]
+    total: int
+
+
+class SitemapJob(BaseModel):
+    id: UUID
+    posted_at: Optional[datetime] = None
