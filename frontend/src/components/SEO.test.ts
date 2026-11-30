@@ -41,6 +41,13 @@ describe('SEO Component', () => {
     expect(html).toContain('<link rel="canonical" href="https://estagio.io/vagas?page=3">');
   });
 
+  it('canonical da landing page preserva a paginação e descarta filtros', async () => {
+    const html = await renderAt('https://estagio.io/estagio/ti/sao-paulo-sp?page=2&modalidade=REMOTE');
+    expect(html).toContain('<link rel="canonical" href="https://estagio.io/estagio/ti/sao-paulo-sp?page=2">');
+    const first = await renderAt('https://estagio.io/estagio/ti?modalidade=HYBRID');
+    expect(first).toContain('<link rel="canonical" href="https://estagio.io/estagio/ti">');
+  });
+
   it('canonical da listagem na página 1 não leva ?page', async () => {
     const html = await renderAt('https://estagio.io/vagas?page=1');
     expect(html).toContain('<link rel="canonical" href="https://estagio.io/vagas">');

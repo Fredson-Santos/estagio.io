@@ -1,14 +1,8 @@
 import type { APIRoute } from 'astro';
-import { fetchJobs } from '../lib/api';
-import type { Job } from '../lib/types';
+import { fetchFacets, fetchSitemapJobs } from '../lib/api';
+import { allLandingPaths, buildLandingIndex } from '../lib/landing';
 
 const SITE_URL = 'https://estagio.io';
-// O backend limita `limit` a 100 por requisição (jobs.py: le=100).
-const PAGE_SIZE = 100;
-const MAX_JOBS = 5000;
-// Poucas requisições simultâneas: o backend aplica rate limit por IP
-const CONCURRENCY = 4;
-
 const STATIC_PAGES = [
   { path: '/', priority: '1.0', changefreq: 'daily' },
   { path: '/vagas', priority: '0.9', changefreq: 'hourly' },
@@ -33,34 +27,15 @@ function formatDate(dateStr?: string | null): string {
   }
 }
 
-async function fetchAllJobs(): Promise<Job[]> {
-  const jobs: Job[] = [];
+// Uma requisição só (GET /jobs/sitemap): paginar /jobs estourava o rate limit do IP do frontend
+async function fetchAllJobs(): Promise<{ id: string; posted_at: string | null }[]> {
   try {
-    const first = await fetchJobs(`/jobs?skip=0&limit=${PAGE_SIZE}`);
-    jobs.push(...first.items);
-
-    const total = Math.min(first.total ?? 0, MAX_JOBS);
-    const skips: number[] = [];
-    for (let skip = PAGE_SIZE; skip < total; skip += PAGE_SIZE) skips.push(skip);
-
-    for (let i = 0; i < skips.length; i += CONCURRENCY) {
-      const batch = skips.slice(i, i + CONCURRENCY);
-      const pages = await Promise.allSettled(
-        batch.map((skip) => fetchJobs(`/jobs?skip=${skip}&limit=${PAGE_SIZE}`))
-      );
-      for (const page of pages) {
-        if (page.status === 'fulfilled') jobs.push(...page.value.items);
-        else console.error('[sitemap] falha ao buscar página de vagas:', page.reason);
-      }
-    }
+    return await fetchSitemapJobs();
   } catch (err) {
-    // Backend offline — retorna apenas páginas estáticas
+    // Backend offline — retorna apenas páginas estáticas e landing pages
     console.error('[sitemap] falha ao buscar vagas:', err);
+    return [];
   }
-
-  // Deduplica caso a ordenação mude entre as páginas
-  const seen = new Set<string>();
-  return jobs.filter((job) => (seen.has(job.id) ? false : (seen.add(job.id), true)));
 }
 
 export async function buildSitemapEntries(): Promise<string[]> {
@@ -74,6 +49,21 @@ export async function buildSitemapEntries(): Promise<string[]> {
     <priority>${page.priority}</priority>
   </url>`
   );
+
+  // Landing pages por área, cidade e modalidade (só as que têm vagas suficientes)
+  try {
+    const landingPaths = allLandingPaths(buildLandingIndex(await fetchFacets()));
+    for (const path of landingPaths) {
+      entries.push(`  <url>
+    <loc>${escapeXml(SITE_URL + path)}</loc>
+    <lastmod>${today}</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>${path === '/estagio' ? '0.9' : '0.8'}</priority>
+  </url>`);
+    }
+  } catch (err) {
+    console.error('[sitemap] falha ao buscar facetas:', err);
+  }
 
   const jobs = await fetchAllJobs();
 

@@ -64,3 +64,15 @@ export interface ScraperRunResponse {
   message: string;
   status: string;
 }
+
+export interface JobFacet {
+  area: string;
+  location: string | null;
+  modality: string;
+  count: number;
+}
+
+export interface JobFacetsResponse {
+  items: JobFacet[];
+  total: number;
+}

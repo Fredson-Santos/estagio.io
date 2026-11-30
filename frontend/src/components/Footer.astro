@@ -9,8 +9,15 @@ const year = new Date().getFullYear();
         <a href="/" class="font-headline-sm text-headline-sm font-bold text-on-surface tracking-tight">estagio<span class="text-primary">.io</span></a>
         <p class="font-body-sm text-body-sm text-on-surface-variant mt-sm">© {year} estagio.io. Todos os direitos reservados.</p>
       </div>
+      <!-- Links para as landing pages mais buscadas (também ajudam o Google a encontrá-las) -->
+      <nav aria-label="Vagas de estágio por área e cidade" class="flex flex-wrap gap-x-md gap-y-sm text-body-sm font-body-sm">
+        <a href="/estagio" class="text-on-surface-variant hover:text-primary transition-colors">Estágio por área e cidade</a>
+        <a href="/estagio/ti" class="text-on-surface-variant hover:text-primary transition-colors">Estágio em TI</a>
+        <a href="/estagio/remoto" class="text-on-surface-variant hover:text-primary transition-colors">Estágio remoto</a>
+        <a href="/estagio/sao-paulo-sp" class="text-on-surface-variant hover:text-primary transition-colors">Estágio em São Paulo</a>
+      </nav>
       <div class="flex items-center gap-md">
-        <a 
+        <a
           class="w-10 h-10 rounded-full bg-surface-container-low border border-outline-variant/40 flex items-center justify-center text-on-surface-variant hover:text-primary hover:border-primary/50 hover:bg-primary/10 transition-all active:scale-95" 
           href="https://instagram.com/estagio.io" 
           target="_blank" 

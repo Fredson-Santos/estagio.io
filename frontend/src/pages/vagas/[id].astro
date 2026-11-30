@@ -10,7 +10,8 @@ import { getPlatformName } from '../../utils/platform';
 import { displayLocation, parseLocation } from '../../utils/location';
 import { formatSalary, parseSalary, salaryFromCents } from '../../utils/salary';
 import { postedLabel, shortDate } from '../../utils/date';
-import { fetchJob, fetchJobs, getClientIp } from '../../lib/api';
+import { fetchFacets, fetchJob, fetchJobs, getClientIp } from '../../lib/api';
+import { AREA_PAGES, REMOTE_SLUG, buildLandingIndex, citySlug, resolveLanding, type LandingIndex } from '../../lib/landing';
 import type { Job } from '../../lib/types';
 import { formatJobDescription } from '../../utils/formatDescription';
 import { sanitizeHtml } from '../../utils/sanitize';
@@ -102,9 +103,38 @@ async function loadSimilar(current: Job): Promise<Job[]> {
 const similar = data && (state === 'ok' || state === 'closed') ? await loadSimilar(data) : [];
 // Sem área específica e com sugestões de outras cidades, a busca foi ampliada para o estado
 const broadenedToState = !specificArea && !!parsedLocation && similar.some((s) => s.location !== place);
+// Landing pages (/estagio/ti/sao-paulo-sp): quando existem, breadcrumb e "ver todas" apontam para elas
+let landingIndex: LandingIndex | null = null;
+if (data && (state === 'ok' || state === 'closed')) {
+  try {
+    landingIndex = buildLandingIndex(await fetchFacets(clientIp));
+  } catch (e) {
+    console.error('Erro ao buscar facetas', e);
+  }
+}
+function landingHref(areaKey: string | null, second: 'city' | 'remote' | null): string | null {
+  if (!landingIndex) return null;
+  const segments: string[] = [];
+  if (areaKey) {
+    const page = AREA_PAGES[areaKey];
+    if (!page) return null;
+    segments.push(page.slug);
+  }
+  if (second === 'city') {
+    if (!parsedLocation) return null;
+    segments.push(citySlug(parsedLocation.city, parsedLocation.uf));
+  } else if (second === 'remote') {
+    segments.push(REMOTE_SLUG);
+  }
+  return segments.length && resolveLanding(landingIndex, segments) ? `/estagio/${segments.join('/')}` : null;
+}
+
 const similarUrl = broadenedToState
   ? listingUrl({ location: `, ${parsedLocation!.uf}` })
-  : listingUrl({ area: specificArea, location: place, modality: specificArea ? null : remoteOnly });
+  : (specificArea
+      ? landingHref(specificArea, place ? 'city' : null) ?? (place ? landingHref(specificArea, null) : null)
+      : landingHref(null, place ? 'city' : remoteOnly ? 'remote' : null))
+    ?? listingUrl({ area: specificArea, location: place, modality: specificArea ? null : remoteOnly });
 // Sem área específica a busca é só pela cidade: não dá para chamar de "parecidas"
 const similarHeading = !specificArea && parsedLocation
   ? !broadenedToState
@@ -238,8 +268,10 @@ const vagasUrl = `/vagas${currentQuery ? `?${currentQuery}` : ''}`;
 const crumbs: { label: string; href: string; id?: string }[] = [
   { label: 'Início', href: '/' },
   { label: 'Vagas', href: vagasUrl, id: 'breadcrumb-vagas-link' },
-  ...(areaLabel ? [{ label: areaLabel, href: listingUrl({ area: specificArea }) }] : []),
-  ...(parsedLocation ? [{ label: parsedLocation.city, href: listingUrl({ area: specificArea, location: place }) }] : []),
+  ...(areaLabel ? [{ label: areaLabel, href: landingHref(specificArea, null) ?? listingUrl({ area: specificArea }) }] : []),
+  ...(parsedLocation
+    ? [{ label: parsedLocation.city, href: landingHref(specificArea, 'city') ?? listingUrl({ area: specificArea, location: place }) }]
+    : []),
 ];
 const breadcrumbSchema = {
   '@context': 'https://schema.org',

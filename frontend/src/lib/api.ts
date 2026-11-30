@@ -1,4 +1,4 @@
-import type { AdminStats, Job, JobListResponse, PlatformResponse } from './types';
+import type { AdminStats, Job, JobFacet, JobFacetsResponse, JobListResponse, PlatformResponse } from './types';
 
 export function getBackendUrl(): string {
   if (typeof process !== 'undefined' && process.env && process.env.BACKEND_URL) {
@@ -70,6 +70,36 @@ export async function fetchJob(id: string, clientIp?: string): Promise<Job> {
     throw new Error(`Backend ${response.status}`);
   }
   return (await response.json()) as Job;
+}
+
+/** Id e data de todas as vagas ativas, em uma requisição (sitemap). */
+export async function fetchSitemapJobs(): Promise<{ id: string; posted_at: string | null }[]> {
+  const response = await backendGet(`${getBackendUrl()}/api/v1/jobs/sitemap`, backendHeaders());
+  if (!response.ok) {
+    throw new Error(`Backend ${response.status}`);
+  }
+  return (await response.json()) as { id: string; posted_at: string | null }[];
+}
+
+// Facetas mudam só a cada coleta (6h): cache curto em memória evita uma consulta por página
+const FACETS_TTL_MS = 10 * 60 * 1000;
+let facetsCache: { at: number; items: JobFacet[] } | null = null;
+
+/** Contagem de vagas ativas por área, local e modalidade (base das landing pages). */
+export async function fetchFacets(clientIp?: string): Promise<JobFacet[]> {
+  if (facetsCache && Date.now() - facetsCache.at < FACETS_TTL_MS) return facetsCache.items;
+  const response = await backendGet(`${getBackendUrl()}/api/v1/jobs/facets`, backendHeaders(clientIp));
+  if (!response.ok) {
+    throw new Error(`Backend ${response.status}`);
+  }
+  const data = (await response.json()) as JobFacetsResponse;
+  facetsCache = { at: Date.now(), items: data.items };
+  return data.items;
+}
+
+/** Só para testes */
+export function clearFacetsCache(): void {
+  facetsCache = null;
 }
 
 export async function fetchPlatforms(clientIp?: string): Promise<PlatformResponse[]> {

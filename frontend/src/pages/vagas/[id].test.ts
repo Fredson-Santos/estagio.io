@@ -5,10 +5,12 @@ import JobDetailPage from "./[id].astro";
 vi.mock("../../lib/api", () => ({
   fetchJob: vi.fn(),
   fetchJobs: vi.fn(),
+  fetchFacets: vi.fn(() => Promise.reject(new Error("sem facetas"))),
   getClientIp: vi.fn(() => "203.0.113.7"),
 }));
 
-import { fetchJob, fetchJobs } from "../../lib/api";
+import { fetchFacets, fetchJob, fetchJobs } from "../../lib/api";
+const mockFetchFacets = vi.mocked(fetchFacets);
 const mockFetchJob = vi.mocked(fetchJob);
 const mockFetchJobs = vi.mocked(fetchJobs);
 
@@ -224,6 +226,19 @@ describe("Vagas [id] Page", () => {
     expect(crumbs.itemListElement.map((i: { name: string }) => i.name)).toEqual([
       "Início", "Vagas", "TI & Software", "São Paulo",
     ]);
+  });
+
+  it("points breadcrumb and 'see all' to landing pages when they exist", async () => {
+    mockFetchFacets.mockResolvedValueOnce([
+      { area: "TI_SOFTWARE", location: "São Paulo, SP", modality: "HYBRID", count: 12 },
+    ] as never);
+    const { html } = await render();
+
+    expect(html).toContain('href="/estagio/ti"');
+    expect(html).toContain('href="/estagio/ti/sao-paulo-sp"');
+    expect(html).not.toContain('href="/vagas?area=TI_SOFTWARE"');
+    const crumbs = jsonLd(html, "BreadcrumbList");
+    expect(crumbs.itemListElement[3].item).toBe("https://estagio.io/estagio/ti/sao-paulo-sp");
   });
 
   it("skips generic areas in the breadcrumb", async () => {

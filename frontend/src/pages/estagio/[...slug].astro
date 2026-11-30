@@ -1,0 +1,326 @@
+---
+/**
+ * Landing pages de busca: /estagio (hub), /estagio/ti, /estagio/sao-paulo-sp, /estagio/remoto,
+ * /estagio/ti/sao-paulo-sp e /estagio/ti/remoto. Respondem buscas como "estágio TI São Paulo".
+ * Só existem com MIN_JOBS vagas ativas; abaixo disso, 404 (página fina não ajuda no Google).
+ */
+import Layout from '../../layouts/Layout.astro';
+import JobListItem from '../../components/JobListItem.astro';
+import Icon from '../../components/Icon.astro';
+import { fetchFacets, fetchJobs, getClientIp } from '../../lib/api';
+import type { Job } from '../../lib/types';
+import {
+  MIN_JOBS,
+  REMOTE_SLUG,
+  buildLandingIndex,
+  landingPath,
+  resolveLanding,
+  type AreaPage,
+  type CityPage,
+  type LandingIndex,
+  type LandingTarget,
+} from '../../lib/landing';
+
+export const prerender = false;
+
+const SITE_URL = 'https://estagio.io';
+const PAGE_SIZE = 20;
+const MODALITY_FILTERS = [
+  { value: '', label: 'Todas' },
+  { value: 'REMOTE', label: 'Remoto' },
+  { value: 'HYBRID', label: 'Híbrido' },
+  { value: 'ONSITE', label: 'Presencial' },
+] as const;
+
+const segments = (Astro.params.slug ?? '').split('/').filter(Boolean);
+const clientIp = getClientIp(Astro.request);
+
+let index: LandingIndex | null = null;
+let backendError = false;
+try {
+  index = buildLandingIndex(await fetchFacets(clientIp));
+} catch (e) {
+  console.error('Erro ao buscar facetas das landing pages', e);
+  backendError = true;
+}
+
+const isHub = segments.length === 0;
+const target: LandingTarget | null = index && !isHub ? resolveLanding(index, segments) : null;
+
+if (backendError) {
+  Astro.response.status = 503;
+  Astro.response.headers.set('Retry-After', '120');
+} else if (!isHub && !target) {
+  Astro.response.status = 404;
+}
+
+// ─── Textos da página ───
+const area: AreaPage | null = target && 'area' in target ? target.area : null;
+const city: CityPage | null = target && 'city' in target ? target.city : null;
+const remote = target?.kind === 'remote' || target?.kind === 'area-remote';
+
+function heading(t: LandingTarget | null): string {
+  if (!t) return 'Vagas de estágio por área e cidade';
+  switch (t.kind) {
+    case 'area': return `Vagas de estágio em ${t.area.name}`;
+    case 'city': return `Vagas de estágio em ${t.city.city}, ${t.city.uf}`;
+    case 'remote': return 'Vagas de estágio remoto';
+    case 'area-city': return `Estágio em ${t.area.name} em ${t.city.city}`;
+    case 'area-remote': return `Estágio remoto em ${t.area.name}`;
+  }
+}
+
+function intro(t: LandingTarget | null): string {
+  const sources = 'reunidas da Gupy, Cia de Estágios, Eureca, Abler e outras plataformas';
+  if (!t) return `Escolha uma área ou cidade para ver as vagas de estágio abertas, ${sources}.`;
+  switch (t.kind) {
+    case 'area': return `Vagas de estágio em ${t.area.topics}, em todo o Brasil, ${sources}.`;
+    case 'city': return `Vagas de estágio em ${t.city.city} (${t.city.uf}) em todas as áreas, ${sources}.`;
+    case 'remote': return `Vagas de estágio 100% remotas, para fazer de qualquer cidade, ${sources}.`;
+    case 'area-city': return `Vagas de estágio em ${t.area.topics} em ${t.city.city} (${t.city.uf}), ${sources}.`;
+    case 'area-remote': return `Vagas de estágio remoto em ${t.area.topics}, ${sources}.`;
+  }
+}
+
+// ─── Vagas da página ───
+const searchParams = Astro.url.searchParams;
+const modalityFilter = remote ? '' : (searchParams.get('modalidade') || '').toUpperCase();
+const activeModality = MODALITY_FILTERS.some((m) => m.value === modalityFilter) ? modalityFilter : '';
+const requestedPage = Number.parseInt(searchParams.get('page') || '1', 10);
+const currentPage = Number.isFinite(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+
+let jobs: Job[] = [];
+let total = 0;
+if (target) {
+  const query = new URLSearchParams({ limit: String(PAGE_SIZE), skip: String((currentPage - 1) * PAGE_SIZE) });
+  if (area) query.set('area', area.area);
+  if (city) query.set('location', city.location);
+  if (remote) query.set('modality', 'REMOTE');
+  else if (activeModality) query.set('modality', activeModality);
+  try {
+    const res = await fetchJobs(`/jobs?${query}`, clientIp);
+    jobs = res.items;
+    total = res.total;
+  } catch (e) {
+    console.error('Erro ao buscar vagas da landing page', e);
+    backendError = true;
+    Astro.response.status = 503;
+    Astro.response.headers.set('Retry-After', '120');
+  }
+}
+const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+// Página além do fim: 404 em vez de uma lista vazia indexável
+if (target && !backendError && currentPage > totalPages) Astro.response.status = 404;
+
+function pageUrl(page: number, modality = activeModality): string {
+  const params = new URLSearchParams();
+  if (modality) params.set('modalidade', modality);
+  if (page > 1) params.set('page', String(page));
+  const qs = params.toString();
+  return `${Astro.url.pathname}${qs ? `?${qs}` : ''}`;
+}
+
+// ─── Links para páginas relacionadas (o que mais ajuda a indexar as outras) ───
+interface LinkGroup { title: string; links: { href: string; label: string; count: number }[] }
+const groups: LinkGroup[] = [];
+const comboCount = (a: AreaPage, second: string) => index?.combos.get(`${a.slug}/${second}`) ?? 0;
+
+if (index) {
+  if (!target) {
+    groups.push({ title: 'Por área', links: index.areas.map((a) => ({ href: landingPath(a), label: a.name, count: a.count })) });
+    groups.push({
+      title: 'Por cidade',
+      links: [
+        ...(index.remoteCount >= MIN_JOBS ? [{ href: landingPath(null, 'remote'), label: 'Remoto', count: index.remoteCount }] : []),
+        ...index.cities.slice(0, 30).map((c) => ({ href: landingPath(null, c), label: `${c.city}, ${c.uf}`, count: c.count })),
+      ],
+    });
+  } else if (area) {
+    const others = index.cities
+      .filter((c) => c.slug !== city?.slug && comboCount(area, c.slug) >= MIN_JOBS)
+      .map((c) => ({ href: landingPath(area, c), label: `${c.city}, ${c.uf}`, count: comboCount(area, c.slug) }));
+    const remoteLink = target.kind !== 'area-remote' && comboCount(area, REMOTE_SLUG) >= MIN_JOBS
+      ? [{ href: landingPath(area, 'remote'), label: 'Remoto', count: comboCount(area, REMOTE_SLUG) }]
+      : [];
+    groups.push({
+      title: target.kind === 'area' ? `Estágio em ${area.name} por cidade` : `Estágio em ${area.name} em outras cidades`,
+      links: [...remoteLink, ...others.sort((a, b) => b.count - a.count).slice(0, 16)],
+    });
+    if (city) {
+      groups.push({
+        title: `Outras áreas em ${city.city}`,
+        links: index.areas
+          .filter((a) => a.slug !== area.slug && comboCount(a, city.slug) >= MIN_JOBS)
+          .map((a) => ({ href: landingPath(a, city), label: a.name, count: comboCount(a, city.slug) })),
+      });
+    }
+    if (target.kind === 'area-remote') {
+      groups.push({
+        title: 'Estágio remoto em outras áreas',
+        links: index.areas
+          .filter((a) => a.slug !== area.slug && comboCount(a, REMOTE_SLUG) >= MIN_JOBS)
+          .map((a) => ({ href: landingPath(a, 'remote'), label: a.name, count: comboCount(a, REMOTE_SLUG) })),
+      });
+    }
+  } else if (city) {
+    groups.push({
+      title: `Estágio em ${city.city} por área`,
+      links: index.areas
+        .filter((a) => comboCount(a, city.slug) >= MIN_JOBS)
+        .map((a) => ({ href: landingPath(a, city), label: a.name, count: comboCount(a, city.slug) })),
+    });
+    groups.push({
+      title: `Outras cidades em ${city.uf}`,
+      links: index.cities
+        .filter((c) => c.uf === city.uf && c.slug !== city.slug)
+        .slice(0, 16)
+        .map((c) => ({ href: landingPath(null, c), label: c.city, count: c.count })),
+    });
+  } else if (remote) {
+    groups.push({
+      title: 'Estágio remoto por área',
+      links: index.areas
+        .filter((a) => comboCount(a, REMOTE_SLUG) >= MIN_JOBS)
+        .map((a) => ({ href: landingPath(a, 'remote'), label: a.name, count: comboCount(a, REMOTE_SLUG) })),
+    });
+  }
+}
+// Mais vagas primeiro; "Remoto" fica no início quando aparece
+const byCount = (a: { label: string; count: number }, b: { label: string; count: number }) =>
+  Number(b.label === 'Remoto') - Number(a.label === 'Remoto') || b.count - a.count;
+const linkGroups = groups
+  .filter((g) => g.links.length > 0)
+  .map((g) => ({ ...g, links: [...g.links].sort(byCount) }));
+
+// ─── Breadcrumb ───
+const crumbs = [
+  { label: 'Início', href: '/' },
+  { label: 'Estágio', href: '/estagio' },
+  ...(area ? [{ label: area.name, href: landingPath(area) }] : []),
+  ...(city ? [{ label: city.city, href: landingPath(area, city) }] : []),
+  ...(remote ? [{ label: 'Remoto', href: landingPath(area, 'remote') }] : []),
+];
+const breadcrumbSchema = {
+  '@context': 'https://schema.org',
+  '@type': 'BreadcrumbList',
+  itemListElement: crumbs.map((c, i) => ({ '@type': 'ListItem', position: i + 1, name: c.label, item: `${SITE_URL}${c.href}` })),
+};
+
+const notFound = !isHub && !target && !backendError;
+const h1 = notFound ? 'Página não encontrada' : backendError ? 'Não foi possível carregar as vagas' : heading(target);
+const countLabel = target ? `${total} ${total === 1 ? 'vaga aberta' : 'vagas abertas'}` : '';
+const pageSuffix = currentPage > 1 ? ` - página ${currentPage}` : '';
+const title = notFound || backendError
+  ? `${h1} | estagio.io`
+  : target
+    ? `${h1}: ${countLabel}${pageSuffix} | estagio.io`
+    : 'Vagas de estágio por área e cidade | estagio.io';
+const description = notFound
+  ? 'Não há vagas suficientes para esta busca. Veja as vagas de estágio por área e cidade.'
+  : `${intro(target)}${target ? ` ${countLabel} agora.` : ''}`;
+---
+
+<Layout title={title} description={description} noindex={notFound || backendError} iconFont={false}>
+  {!notFound && !backendError && (
+    <script type="application/ld+json" is:inline set:html={JSON.stringify(breadcrumbSchema).replace(/</g, '\\u003c')} />
+  )}
+
+  <div class="pt-20 sm:pt-24 pb-12 px-gutter">
+    <div class="max-w-3xl mx-auto w-full flex flex-col gap-5">
+      {!notFound && (
+        <nav aria-label="Breadcrumb" class="-mx-1 overflow-x-auto whitespace-nowrap text-body-sm font-body-sm text-on-surface-variant [scrollbar-width:none]">
+          <ol class="flex items-center gap-0.5">
+            {crumbs.map((c, i) => (
+              <li class="flex items-center gap-0.5">
+                {i > 0 && <Icon name="chevron-right" size={16} class="text-outline" />}
+                {i === crumbs.length - 1
+                  ? <span aria-current="page" class="inline-flex items-center min-h-9 px-1 text-on-surface font-medium">{c.label}</span>
+                  : <a href={c.href} class="inline-flex items-center min-h-9 px-1 transition-colors hover:text-primary">{c.label}</a>}
+              </li>
+            ))}
+          </ol>
+        </nav>
+      )}
+
+      <header class="flex flex-col gap-2">
+        <h1 class="text-[26px] sm:text-[32px] leading-tight font-bold tracking-tight text-on-surface text-balance" data-landing-heading>{h1}</h1>
+        {target && !backendError && (
+          <p class="text-sm text-on-surface-variant">
+            <span class="font-semibold text-on-surface">{countLabel}</span>{activeModality && ` · ${MODALITY_FILTERS.find((m) => m.value === activeModality)?.label}`}
+          </p>
+        )}
+        <p class="text-[15px] leading-relaxed text-on-surface-variant max-w-prose">
+          {notFound
+            ? 'Esta busca não tem vagas suficientes no momento. Veja as áreas e cidades com vagas abertas.'
+            : backendError
+              ? 'Tente novamente em alguns minutos.'
+              : intro(target)}
+        </p>
+      </header>
+
+      {target && !remote && !backendError && (
+        <div role="group" aria-label="Filtrar por modalidade" class="flex gap-2 overflow-x-auto -mx-1 px-1 [scrollbar-width:none]">
+          {MODALITY_FILTERS.map((m) => (
+            <a
+              href={pageUrl(1, m.value)}
+              aria-current={m.value === activeModality ? 'true' : undefined}
+              rel={m.value ? 'nofollow' : undefined}
+              class:list={[
+                'flex-shrink-0 inline-flex items-center min-h-10 px-4 rounded-full border text-sm font-medium transition-colors',
+                m.value === activeModality
+                  ? 'bg-on-surface text-surface border-on-surface'
+                  : 'bg-surface-container-lowest text-on-surface-variant border-outline-variant hover:border-primary/50',
+              ]}
+            >{m.label}</a>
+          ))}
+        </div>
+      )}
+
+      {target && !backendError && (
+        jobs.length > 0 ? (
+          <div class="grid gap-2.5" data-landing-jobs>
+            {jobs.map((job) => <JobListItem job={job} />)}
+          </div>
+        ) : (
+          <div class="text-center py-10 px-6 bg-surface-container-lowest border border-outline-variant rounded-xl">
+            <p class="text-on-surface-variant mb-4">Nenhuma vaga com esse filtro.</p>
+            <a href={pageUrl(1, '')} class="text-primary dark:text-primary-fixed-dim font-semibold">Ver todas as modalidades</a>
+          </div>
+        )
+      )}
+
+      {target && totalPages > 1 && currentPage <= totalPages && (
+        <nav aria-label="Paginação" class="flex items-center justify-between gap-3 pt-2">
+          {currentPage > 1
+            ? <a href={pageUrl(currentPage - 1)} rel="prev" class="inline-flex items-center gap-1 min-h-11 px-4 rounded-xl border border-outline-variant bg-surface-container-lowest text-sm font-semibold text-on-surface">Anterior</a>
+            : <span />}
+          <span class="text-sm text-on-surface-variant">Página {currentPage} de {totalPages}</span>
+          {currentPage < totalPages
+            ? <a href={pageUrl(currentPage + 1)} rel="next" class="inline-flex items-center gap-1 min-h-11 px-4 rounded-xl border border-outline-variant bg-surface-container-lowest text-sm font-semibold text-on-surface">Próxima <Icon name="arrow-right" size={18} /></a>
+            : <span />}
+        </nav>
+      )}
+
+      {notFound && index && (
+        <a href="/estagio" class="self-start inline-flex items-center gap-2 min-h-12 px-6 bg-primary text-on-primary rounded-xl font-semibold">
+          <Icon name="search" /> Ver vagas por área e cidade
+        </a>
+      )}
+
+      {!notFound && linkGroups.map((g) => (
+        <section class="flex flex-col gap-3 mt-4" data-landing-links>
+          <h2 class="text-lg font-bold text-on-surface">{g.title}</h2>
+          <ul class="flex flex-wrap gap-2">
+            {g.links.map((l) => (
+              <li>
+                <a href={l.href} class="inline-flex items-center gap-1.5 min-h-10 px-3.5 rounded-full border border-outline-variant bg-surface-container-lowest text-sm font-medium text-on-surface hover:border-primary/50 transition-colors">
+                  {l.label} <span class="text-xs text-on-surface-variant">{l.count}</span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+    </div>
+  </div>
+</Layout>
