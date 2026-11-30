@@ -27,6 +27,10 @@ class JobResponse(JobBase):
     is_featured: bool = False
     status: JobStatus
     is_new: Optional[bool] = None
+    deadline: Optional[datetime] = None
+    salary_min_cents: Optional[int] = None
+    salary_max_cents: Optional[int] = None
+    duration_months: Optional[int] = None
     
     @model_validator(mode='after')
     def compute_is_new(self) -> 'JobResponse':

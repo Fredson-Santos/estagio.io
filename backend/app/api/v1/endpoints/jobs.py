@@ -106,6 +106,8 @@ async def list_jobs(
             ))
     if modality:
         query = query.where(Job.modality == modality)
+    if area:
+        query = query.where(Job.area == area)
     if location:
         safe_loc = location.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         if db.bind and db.bind.dialect.name == "postgresql":

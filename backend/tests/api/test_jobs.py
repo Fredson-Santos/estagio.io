@@ -419,3 +419,58 @@ async def test_read_jobs_with_platform_filter_no_match(client, db_session):
     data = response.json()
     assert data["total"] == 0
     assert data["items"] == []
+
+
+async def test_read_jobs_with_area_filter(client, db_session):
+    """O parâmetro area era aceito mas ignorado; agora filtra de fato."""
+    import uuid as _uuid
+    from app.db.models import Job, Source
+    from estagio_shared.taxonomy import JobArea, JobModality, JobStatus, SourceStatus
+
+    source = Source(name="AreaTest", type="json", base_url="https://area.io", status=SourceStatus.ACTIVE)
+    db_session.add(source)
+    await db_session.commit()
+
+    def make(n, area):
+        return Job(
+            id=_uuid.uuid4(), title=f"Vaga {n}", company="Empresa", location="São Paulo, SP",
+            modality=JobModality.HYBRID, area=area, source_url=f"http://area/{n}", source_id=f"area-{n}",
+            source_uuid=source.id, status=JobStatus.ACTIVE, is_active=True,
+        )
+
+    db_session.add_all([make(1, JobArea.TI_SOFTWARE), make(2, JobArea.DIREITO), make(3, JobArea.TI_SOFTWARE)])
+    await db_session.commit()
+
+    response = await client.get("/api/v1/jobs?area=TI_SOFTWARE")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["total"] == 2
+    assert {item["area"] for item in data["items"]} == {"TI_SOFTWARE"}
+
+    assert (await client.get("/api/v1/jobs?area=INVALIDA")).status_code == 422
+
+
+async def test_read_job_exposes_deadline_and_salary_range(client, db_session):
+    import uuid as _uuid
+    from datetime import datetime, timezone
+    from app.db.models import Job, Source
+    from estagio_shared.taxonomy import JobArea, JobModality, JobStatus, SourceStatus
+
+    source = Source(name="FieldsTest", type="json", base_url="https://f.io", status=SourceStatus.ACTIVE)
+    db_session.add(source)
+    await db_session.commit()
+    job = Job(
+        id=_uuid.uuid4(), title="Vaga", company="Empresa", location="Recife, PE",
+        modality=JobModality.ONSITE, area=JobArea.DADOS, source_url="http://f/1", source_id="f-1",
+        source_uuid=source.id, status=JobStatus.ACTIVE, is_active=True,
+        deadline=datetime(2026, 12, 15, tzinfo=timezone.utc),
+        salary_min_cents=150000, salary_max_cents=180000, duration_months=12,
+    )
+    db_session.add(job)
+    await db_session.commit()
+
+    data = (await client.get(f"/api/v1/jobs/{job.id}")).json()
+    assert data["deadline"].startswith("2026-12-15")
+    assert data["salary_min_cents"] == 150000
+    assert data["salary_max_cents"] == 180000
+    assert data["duration_months"] == 12
