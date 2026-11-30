@@ -1,16 +1,55 @@
+import base64
 import logging
 from urllib.parse import urlparse
 import httpx
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 from src.db.database import AsyncSessionLocal
-from src.db.models import ScrapedJob
+from src.db.models import CompanyLogo, ScrapedJob
 
 logger = logging.getLogger(__name__)
 
 
+async def sync_logos(backend_url: str, api_key: str, batch_size: int = 20) -> int:
+    """Envia os logos ainda não sincronizados para POST /api/v1/ingest/logos.
+
+    Roda antes das vagas, para que /logos/<hash> já exista quando a vaga aparecer no site.
+    """
+    url = f"{backend_url.rstrip('/')}/api/v1/ingest/logos"
+    headers = {"X-Admin-Key": api_key}
+    sent = 0
+    while True:
+        async with AsyncSessionLocal() as session:
+            logos = (
+                await session.execute(select(CompanyLogo).where(CompanyLogo.synced == False).limit(batch_size))
+            ).scalars().all()
+            if not logos:
+                return sent
+            items = [
+                {
+                    "hash": logo.hash,
+                    "content_type": logo.content_type,
+                    "data_base64": base64.b64encode(logo.data).decode("ascii"),
+                }
+                for logo in logos
+            ]
+            try:
+                async with httpx.AsyncClient(timeout=30.0) as client:
+                    resp = await client.post(url, json={"items": items}, headers=headers)
+                    resp.raise_for_status()
+            except httpx.HTTPError as exc:
+                logger.error("sync_logos falhou: %s", exc)
+                return sent
+            for logo in logos:
+                logo.synced = True
+            await session.commit()
+            sent += len(logos)
+            logger.info("sync_logos: %d logos enviados.", len(logos))
+
+
 async def sync_to_backend(backend_url: str, api_key: str, batch_size: int = 100) -> dict:
     """Envia todas as vagas com synced=False em lotes para POST /api/v1/ingest no backend."""
+    await sync_logos(backend_url, api_key)
     total_inserted = 0
     total_duplicated = 0
     errors: list[str] = []

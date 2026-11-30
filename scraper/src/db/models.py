@@ -7,6 +7,7 @@ from sqlalchemy import (
     Enum as SQLEnum,
     ForeignKey,
     Integer,
+    LargeBinary,
     String,
     Text,
     Uuid,
@@ -72,3 +73,14 @@ class ScrapedJob(Base):
 
     source_uuid: Mapped[uuid.UUID] = mapped_column(ForeignKey("sources.id"), nullable=False)
     source = relationship("Source", back_populates="jobs")
+
+
+class CompanyLogo(Base):
+    """Logo baixado na coleta, para fontes cujo link expira (Abler: link S3 assinado de 15 min)."""
+    __tablename__ = "company_logos"
+
+    hash: Mapped[str] = mapped_column(String(32), primary_key=True)
+    content_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    synced: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

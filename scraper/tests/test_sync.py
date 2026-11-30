@@ -155,3 +155,30 @@ async def test_reconcile_stops_on_backend_error():
         )
     assert "error" in summary
     assert mock_post.call_count == 1  # não tenta expirar depois de falhar o /seen
+
+
+@pytest.mark.asyncio
+async def test_sync_sends_logos_before_jobs(setup_scraper_db):
+    from src.db.database import AsyncSessionLocal
+    from src.db.models import CompanyLogo
+    from sqlalchemy.future import select
+
+    async with AsyncSessionLocal() as session:
+        session.add(CompanyLogo(hash="a" * 32, content_type="image/png", data=b"\x89PNG\r\n\x1a\nxx"))
+        await session.commit()
+
+    mock_resp = MagicMock()
+    mock_resp.raise_for_status = MagicMock()
+    mock_resp.json.return_value = {"inserted": 1, "duplicated": 0, "errors": []}
+    with patch("httpx.AsyncClient.post", return_value=mock_resp) as mock_post:
+        await sync_to_backend("http://backend:8000", "test-key")
+
+    urls = [call.args[0] for call in mock_post.call_args_list]
+    assert urls == ["http://backend:8000/api/v1/ingest/logos", "http://backend:8000/api/v1/ingest"]
+    logo_payload = mock_post.call_args_list[0].kwargs["json"]["items"][0]
+    assert logo_payload["hash"] == "a" * 32
+    assert logo_payload["content_type"] == "image/png"
+
+    async with AsyncSessionLocal() as session:
+        logo = (await session.execute(select(CompanyLogo))).scalars().one()
+        assert logo.synced is True

@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 
 from sqlalchemy.future import select
 from src.db.database import AsyncSessionLocal
-from src.db.models import ScrapedJob, Source
+from src.db.models import CompanyLogo, ScrapedJob, Source
 from estagio_shared.taxonomy import SourceStatus
 from src.scrapers.gupy import run_gupy_scraper, run_gupy_vagaja_scraper
 from src.scrapers.eureca import run_eureca_scraper
@@ -11,6 +11,7 @@ from src.scrapers.ciadeestagios import run_ciadeestagios_scraper
 from src.scrapers.abler import run_abler_scraper
 from src.services.dedup import is_duplicate
 from src.services.job_validator import validate_job, safe_str, trunc
+from src.services.logos import LOGO_PATH_PREFIX, LogoFile
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +82,14 @@ async def _ingest_jobs(
             )
             continue
 
+        logo_file: LogoFile | None = job_data.get("logo_file")
+        if logo_file:
+            await _store_logo(session, logo_file)
+
+        if job_data.get("source_url") in existing_urls:
+            await _refresh_hosted_logo(session, job_data)
+            continue
+
         if not is_duplicate(job_data, existing_jobs, existing_urls):
             new_job = ScrapedJob(
                 title=trunc(job_data["title"], 255),
@@ -111,6 +120,24 @@ async def _ingest_jobs(
                 existing_urls.add(job_data["source_url"])
             jobs_added += 1
     return jobs_added
+
+
+async def _store_logo(session, logo: LogoFile) -> None:
+    """Grava o logo uma vez (o hash do conteúdo é a chave)."""
+    if await session.get(CompanyLogo, logo.hash) is None:
+        session.add(CompanyLogo(hash=logo.hash, content_type=logo.content_type, data=logo.data))
+        await session.flush()
+
+
+async def _refresh_hosted_logo(session, job_data: dict) -> None:
+    """Vaga já coletada com link de logo temporário: passa a usar o logo salvo e reenvia ao backend."""
+    logo = job_data.get("company_logo")
+    if not logo or not logo.startswith(LOGO_PATH_PREFIX):
+        return
+    existing = await session.scalar(select(ScrapedJob).where(ScrapedJob.source_url == job_data["source_url"]))
+    if existing is not None and existing.company_logo != logo:
+        existing.company_logo = logo
+        existing.synced = False
 
 
 def _seen(jobs: list[dict]) -> list[str]:
@@ -165,8 +192,8 @@ async def run_pipeline() -> PipelineResult:
             )
 
         total_added = sum(result.totals.values())
-        if total_added > 0:
-            await session.commit()
+        # Sempre: além das vagas novas, há logos gravados e vagas antigas com logo atualizado
+        await session.commit()
 
     logger.info("Finalizado pipeline ETL. Total de novas vagas adicionadas: %d", total_added)
     logger.info("Resumo: %s", result.totals)

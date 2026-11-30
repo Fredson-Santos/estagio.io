@@ -20,6 +20,7 @@ from src.services.base import (
     normalize_location,
     parse_location_obj,
 )
+from src.services.logos import LogoFile, download_logo
 from src.services.job_validator import (
     parse_duration_months,
     parse_salary,
@@ -34,6 +35,7 @@ ABLER_CANDIDATE_API = "https://candidatos.abler.com.br/api/candidate/v2/vacancie
 
 REQUEST_DELAY = 0.5
 MAX_PAGES = 10
+LOGO_CONCURRENCY = 5
 
 HEADERS = {
     "User-Agent": (
@@ -200,19 +202,44 @@ async def _fetch_abler_vacancies(client: httpx.AsyncClient) -> list[dict]:
     return all_items
 
 
+async def _download_logos(client: httpx.AsyncClient, logo_urls: dict[str, str]) -> dict[str, LogoFile]:
+    """Baixa um logo por empresa. O link da Abler é S3 assinado e expira em 15 min:
+    precisa ser baixado agora, na coleta, e servido pelo nosso domínio."""
+    semaphore = asyncio.Semaphore(LOGO_CONCURRENCY)
+
+    async def fetch(company: str, url: str) -> tuple[str, LogoFile | None]:
+        async with semaphore:
+            return company, await download_logo(client, url)
+
+    results = await asyncio.gather(*(fetch(c, u) for c, u in logo_urls.items()))
+    logos = {company: logo for company, logo in results if logo}
+    logger.info("Abler: %d de %d logos baixados.", len(logos), len(logo_urls))
+    return logos
+
+
+def _item_attrs(item) -> dict:
+    attr = item.get("attributes", {}) if isinstance(item, dict) else {}
+    return attr or item
+
+
 async def run_abler_scraper() -> list[dict]:
     from src.services.job_validator import validate_job, safe_str
 
     async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
         raw_items = await _fetch_abler_vacancies(client)
+        logo_urls: dict[str, str] = {}
+        for item in raw_items:
+            attr = _item_attrs(item)
+            url = clean_val(attr.get("logo"))
+            if url:
+                logo_urls.setdefault(_parse_company(attr.get("company")), url)
+        logos = await _download_logos(client, logo_urls)
 
     logger.info("Abler: %d vagas brutas recebidas.", len(raw_items))
 
     valid_jobs: list[dict] = []
     for item in raw_items:
-        attr = item.get("attributes", {}) if isinstance(item, dict) else {}
-        if not attr:
-            attr = item
+        attr = _item_attrs(item)
 
         v_id = str(item.get("id", ""))
         link = (
@@ -220,10 +247,12 @@ async def run_abler_scraper() -> list[dict]:
             or f"https://candidatos.abler.com.br/vagas/{clean_val(attr.get('identifier')) or v_id}"
         )
         company = _parse_company(attr.get("company"))
-        logo = clean_val(attr.get("logo"))
+        # Sem o arquivo baixado, o link temporário quebraria em 15 min: melhor sem logo (iniciais)
+        logo_file = logos.get(company)
 
         try:
-            job_data = parse_abler_job(attr, v_id, link, company, logo)
+            job_data = parse_abler_job(attr, v_id, link, company, logo_file.path if logo_file else None)
+            job_data["logo_file"] = logo_file
             is_valid, reason = validate_job(job_data)
             if is_valid:
                 valid_jobs.append(job_data)
