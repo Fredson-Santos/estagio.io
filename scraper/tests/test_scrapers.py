@@ -365,3 +365,63 @@ def test_regex_fallback_classify():
     # Vazio/nada
     assert regex_fallback_classify(None) == []
     assert regex_fallback_classify("asdf qwerty") == []
+
+
+# ─── Eureca: formato atual da API pública (/opportunities, sem login) ───
+def _eureca_item(**overrides):
+    item = {
+        "id": "01a20e6a-cb57-729e-9935-0f697a69e552",
+        "name": "Estágio em Estratégia de Operações",
+        "description": "<p>Descrição da vaga de estágio em operações com bastante texto.</p>",
+        "companyName": " Motiva",
+        "companyLogoUrl": "https://prd-eureca-hub-public.s3.us-east-1.amazonaws.com/companies/motiva/logo/x.png",
+        "programName": "Oportunidade de Estágio Motiva",
+        "workModel": "presencial",
+        "locations": {"states": ["SP"], "cities": ["Jundiaí"]},
+        "salary": None,
+        "diversity": [],
+        "publishedAt": "2026-11-24 18:33:31.793+00",
+        "createdAt": "2026-11-20 10:00:00.000+00",
+        "endApplying": "2027-01-01T02:59:00.000Z",
+    }
+    item.update(overrides)
+    return item
+
+
+def test_parse_eureca_current_listing_format():
+    from src.scrapers.eureca import parse_eureca_job
+    parsed = parse_eureca_job(_eureca_item())
+    assert parsed["company"] == "Motiva"
+    assert parsed["location"] == "Jundiaí, SP"
+    assert parsed["posted_at"].isoformat().startswith("2026-11-24T18:33:31")
+    assert parsed["deadline"].isoformat().startswith("2027-01-01T02:59")
+    assert parsed["source_url"] == "https://app.eureca.me/vagas/01a20e6a-cb57-729e-9935-0f697a69e552"
+
+
+def test_parse_eureca_many_cities_become_varias_localidades():
+    from src.scrapers.eureca import parse_eureca_job
+    item = _eureca_item(locations={"states": ["MG"], "cities": ["Congonhas", "Ouro Branco", "Jeceaba"]})
+    assert parse_eureca_job(item)["location"] == "Várias Localidades"
+
+
+@pytest.mark.asyncio
+async def test_fetch_eureca_uses_public_endpoint_and_total_pagination():
+    import httpx
+    from unittest.mock import patch
+    from src.scrapers import eureca
+
+    calls = []
+
+    def handler(req):
+        calls.append(req)
+        page = int(req.url.params["page"])
+        items = [_eureca_item(id=f"id-{page}-{i}") for i in range(50 if page == 1 else 10)]
+        return httpx.Response(200, json={"items": items, "total": 60, "page": page, "pageSize": 50})
+
+    real = httpx.AsyncClient
+    with patch.object(eureca.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler))):
+        jobs = await eureca.fetch_eureca_jobs(limit=2000)
+
+    assert len(jobs) == 60
+    assert all(str(c.url).startswith("https://candidate-api.eureca.me/opportunities?") for c in calls)
+

@@ -114,3 +114,48 @@ async def test_same_domain_redirect_is_kept():
     resp = _resp(302, headers={"location": "https://vagas.example.com/login"})
     with patch("httpx.AsyncClient.head", return_value=resp):
         assert await check_expired_urls(["https://vagas.example.com/job/1"]) == []
+
+
+# ─── Eureca: SPA sempre 200; o estado vem de endApplying na API de detalhe ───
+from datetime import datetime, timezone
+from src.services.health_check import eureca_is_closed
+
+EURECA_CLOSED = "https://app.eureca.me/vagas/019fdce3-b975-7177-baee-2fc960dd47d3"
+EURECA_OPEN = "https://app.eureca.me/vagas/019fdce3-0000-7177-baee-2fc960dd47d3"
+
+
+def test_eureca_is_closed_by_end_applying():
+    now = datetime(2026, 11, 29, tzinfo=timezone.utc)
+    assert eureca_is_closed({"endApplying": "2026-08-19T02:59:00.000Z"}, now) is True
+    assert eureca_is_closed({"data": {"endApplying": "2026-08-19T02:59:00.000Z"}}, now) is True
+    assert eureca_is_closed({"endApplying": "2026-12-19T02:59:00.000Z"}, now) is False
+    assert eureca_is_closed({"endApplying": None}, now) is False
+    assert eureca_is_closed({"endApplying": "lixo"}, now) is False
+
+
+@pytest.mark.asyncio
+async def test_check_expired_urls_uses_eureca_detail_api():
+    def fake_get(self, url, **kwargs):
+        resp = MagicMock()
+        resp.status_code = 200
+        closed = "019fdce3-b975" in url
+        resp.json.return_value = {"endApplying": "2026-08-19T02:59:00.000Z" if closed else "2099-01-01T00:00:00.000Z"}
+        assert url.startswith("https://candidate-api.eureca.me/opportunities/")
+        return resp
+
+    async def async_get(self, url, **kwargs):
+        return fake_get(self, url, **kwargs)
+
+    with patch("httpx.AsyncClient.get", async_get), patch("httpx.AsyncClient.head") as head:
+        expired = await check_expired_urls([EURECA_CLOSED, EURECA_OPEN])
+
+    assert expired == [EURECA_CLOSED]
+    head.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_check_expired_urls_eureca_404_is_expired():
+    resp = MagicMock()
+    resp.status_code = 404
+    with patch("httpx.AsyncClient.get", return_value=resp):
+        assert await check_expired_urls([EURECA_CLOSED]) == [EURECA_CLOSED]

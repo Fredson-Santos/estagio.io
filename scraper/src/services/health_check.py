@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import re
+from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 import httpx
@@ -19,6 +20,9 @@ HEADERS = {
 _GONE_STATUS = (404, 410)
 _REDIRECT_STATUS = (301, 302, 303, 307, 308)
 _NEXT_DATA_RE = re.compile(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', re.S)
+# A página da Eureca é uma SPA (sempre 200); o estado da vaga vem da API de detalhe
+_EURECA_JOB_RE = re.compile(r"^/vagas/([0-9a-fA-F-]{36})/?$")
+EURECA_DETAIL_API = "https://candidate-api.eureca.me/opportunities/{opp_id}"
 
 
 def _is_gupy(url: str) -> bool:
@@ -40,6 +44,29 @@ def gupy_job_status(html: str) -> str | None:
     return status if isinstance(status, str) else None
 
 
+def _eureca_opportunity_id(url: str) -> str | None:
+    parsed = urlparse(url)
+    if parsed.netloc.lower() != "app.eureca.me":
+        return None
+    match = _EURECA_JOB_RE.match(parsed.path)
+    return match.group(1) if match else None
+
+
+def eureca_is_closed(detail: dict, now: datetime | None = None) -> bool:
+    """Inscrições encerradas: endApplying no passado."""
+    data = detail.get("data", detail) if isinstance(detail, dict) else {}
+    end = data.get("endApplying") if isinstance(data, dict) else None
+    if not isinstance(end, str) or not end:
+        return False
+    try:
+        end_at = datetime.fromisoformat(end.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if end_at.tzinfo is None:
+        end_at = end_at.replace(tzinfo=timezone.utc)
+    return end_at < (now or datetime.now(timezone.utc))
+
+
 def _redirects_to_other_domain(url: str, resp: httpx.Response) -> bool:
     if resp.status_code not in _REDIRECT_STATUS:
         return False
@@ -50,6 +77,15 @@ def _redirects_to_other_domain(url: str, resp: httpx.Response) -> bool:
 
 async def _check_single_url(client: httpx.AsyncClient, url: str) -> str | None:
     try:
+        opp_id = _eureca_opportunity_id(url)
+        if opp_id:
+            resp = await client.get(EURECA_DETAIL_API.format(opp_id=opp_id), headers=HEADERS, timeout=10.0)
+            if resp.status_code in _GONE_STATUS:
+                return url
+            if resp.status_code == 200 and eureca_is_closed(resp.json()):
+                return url
+            return None
+
         if _is_gupy(url):
             # A Gupy responde 200 mesmo para vaga encerrada; o estado vem no HTML.
             resp = await client.get(url, headers=HEADERS, timeout=15.0, follow_redirects=False)

@@ -1,4 +1,6 @@
 import asyncio
+import logging
+
 import httpx
 from datetime import datetime
 from bs4 import BeautifulSoup
@@ -8,9 +10,12 @@ from src.scrapers.gupy import _guess_area
 from src.services.base import normalize_location
 from src.services.job_validator import trunc
 
-EURECA_OPPORTUNITIES_URL = "https://candidate-api.eureca.me/v2/opportunities"
+logger = logging.getLogger(__name__)
+
+# A listagem /v2/opportunities passou a exigir login (401) em ago/2026; o app público usa /opportunities.
+# As vagas de programas de estágio já vêm nesta listagem (programId/programName).
+EURECA_OPPORTUNITIES_URL = "https://candidate-api.eureca.me/opportunities"
 EURECA_OPPORTUNITY_DETAIL_URL = "https://candidate-api.eureca.me/opportunities/{opp_id}"
-EURECA_PROGRAMS_URL = "https://candidate-api.eureca.me/v2/programs"
 
 
 async def fetch_eureca_jobs(limit: int = 200) -> list[dict]:
@@ -30,7 +35,7 @@ async def fetch_eureca_jobs(limit: int = 200) -> list[dict]:
                 resp.raise_for_status()
                 data = resp.json()
                 jobs = data.get("items", [])
-                total_count = data.get("totalCount", 0)
+                total_count = data.get("total", data.get("totalCount", 0))
 
                 if not jobs:
                     break
@@ -42,7 +47,8 @@ async def fetch_eureca_jobs(limit: int = 200) -> list[dict]:
 
                 page += 1
             except Exception as exc:
-                print(f"Erro ao buscar vagas na Eureca na página {page}: {exc}")
+                # Em nível de aviso: uma falha aqui zera a coleta da Eureca (passou meses sem ser notada)
+                logger.warning("Eureca: erro ao buscar a listagem na página %d: %s", page, exc)
                 break
 
     return all_jobs[:limit]
@@ -56,22 +62,9 @@ async def _fetch_eureca_detail(client: httpx.AsyncClient, opp_id: str) -> dict:
         resp.raise_for_status()
         return resp.json()
     except Exception as exc:
-        print(f"Erro ao buscar detalhe da oportunidade {opp_id}: {exc}")
+        logger.info("Eureca: detalhe da oportunidade %s indisponível: %s", opp_id, exc)
         return {}
 
-
-async def fetch_eureca_programs() -> list[dict]:
-    """Busca programas da Eureca usando a API."""
-    params = {"pageSize": 100, "page": 1}
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        try:
-            resp = await client.get(EURECA_PROGRAMS_URL, params=params)
-            resp.raise_for_status()
-            data = resp.json()
-            return data.get("items", [])
-        except Exception as exc:
-            print(f"Erro ao buscar programas Eureca: {exc}")
-            return []
 
 def _map_modality(work_model: str) -> JobModality:
     mapping = {
@@ -87,13 +80,13 @@ def parse_eureca_job(item: dict, detail: dict | None = None) -> dict:
     """Formata o JSON retornado pela Eureca para o formato completo do nosso banco de dados.
 
     Args:
-        item: dados resumidos da listagem /v2/opportunities.
+        item: dados resumidos da listagem /opportunities.
         detail: dados detalhados da rota /opportunities/{id} (opcional).
     """
     d = detail or {}
     # Merge: detail takes precedence but item is the fallback
     title = d.get("title") or item.get("name") or item.get("title") or "Vaga Eureca"
-    company = d.get("companyName") or item.get("companyName") or item.get("programName") or "Empresa Confidencial"
+    company = (d.get("companyName") or item.get("companyName") or item.get("programName") or "Empresa Confidencial").strip()
 
     # Location: detail uses cityName/stateAcronym; item uses locations dict
     city_val = d.get("cityName") or ""
@@ -103,8 +96,9 @@ def parse_eureca_job(item: dict, detail: dict | None = None) -> dict:
         locations = item.get("locations", {})
         cities = locations.get("cities", [])
         states = locations.get("states", [])
-        city_val = ", ".join(cities) if cities else ""
-        state_val = ", ".join(states) if states or not state_val else state_val
+        # Várias cidades viram "Várias Localidades" (um local gigante quebraria filtros e breadcrumb)
+        city_val = cities[0] if len(cities) == 1 else ""
+        state_val = states[0] if len(states) == 1 and len(cities) <= 1 else ""
 
     location = normalize_location(city_val, state_val) if (city_val or state_val) else "Várias Localidades"
 
@@ -132,11 +126,11 @@ def parse_eureca_job(item: dict, detail: dict | None = None) -> dict:
     source_url = f"https://app.eureca.me/vagas/{opp_id}"
     source_id = opp_id
 
-    created_at_str = item.get("createdAt") or d.get("createdAt")
+    created_at_str = item.get("publishedAt") or item.get("createdAt") or d.get("publishedAt") or d.get("createdAt")
     posted_at = None
     if created_at_str:
         try:
-            posted_at = datetime.fromisoformat(created_at_str.replace("Z", "+00:00").replace("+00", "+00:00"))
+            posted_at = datetime.fromisoformat(created_at_str.replace("Z", "+00:00"))
         except ValueError:
             pass
 
@@ -144,7 +138,7 @@ def parse_eureca_job(item: dict, detail: dict | None = None) -> dict:
     deadline = None
     if end_applying_str:
         try:
-            deadline = datetime.fromisoformat(end_applying_str.replace("Z", "+00:00").replace("+00", "+00:00"))
+            deadline = datetime.fromisoformat(end_applying_str.replace("Z", "+00:00"))
         except ValueError:
             pass
 
@@ -188,7 +182,9 @@ async def run_eureca_scraper(limit: int = 50) -> list[dict]:
     from src.services.job_validator import validate_job, safe_str
 
     raw_jobs = await fetch_eureca_jobs(limit=limit)
-    print(f"[Eureca Scraper] {len(raw_jobs)} vagas brutas recebidas da listagem.")
+    logger.info("Eureca: %d vagas recebidas da listagem.", len(raw_jobs))
+    if not raw_jobs:
+        logger.warning("Eureca: listagem vazia; confira se a API mudou.")
 
     # Busca os detalhes de cada oportunidade concorrentemente
     async with httpx.AsyncClient(timeout=10.0) as client:
@@ -208,7 +204,7 @@ async def run_eureca_scraper(limit: int = 50) -> list[dict]:
         if is_valid:
             valid_jobs.append(j)
         else:
-            print(f"[Eureca Scraper] Vaga '{safe_str(j.get('title'))}' descartada: {reason}")
+            logger.info("Eureca: vaga '%s' descartada: %s", safe_str(j.get('title')), reason)
 
-    print(f"[Eureca Scraper] {len(valid_jobs)} vagas válidas.")
+    logger.info("Eureca: %d vagas válidas.", len(valid_jobs))
     return valid_jobs
