@@ -1,0 +1,65 @@
+---
+/**
+ * Item compacto de vaga para listas no celular (vagas parecidas, vaga encerrada).
+ * Toda a área é um link; ícones em SVG, sem depender da fonte Material Symbols.
+ */
+import type { Job } from '../lib/types';
+import { formatModality } from '../utils/modality';
+import { displayLocation } from '../utils/location';
+import { formatSalary, parseSalary, salaryFromCents } from '../utils/salary';
+import { postedLabel } from '../utils/date';
+
+interface Props {
+  job: Job;
+}
+
+const { job } = Astro.props;
+const initials = (job.company || 'VA').substring(0, 2).toUpperCase();
+const place = displayLocation(job.location, job.modality);
+const salary = formatSalary(salaryFromCents(job.salary_min_cents, job.salary_max_cents) ?? parseSalary(job.salary));
+---
+
+<a
+  href={`/vagas/${job.id}`}
+  class="flex gap-3 p-3.5 min-w-0 bg-surface-container-lowest border border-outline-variant rounded-xl hover:border-primary/50 transition-colors"
+  data-similar-job
+>
+  {job.company_logo ? (
+    <img
+      src={job.company_logo}
+      alt=""
+      width="44"
+      height="44"
+      loading="lazy"
+      decoding="async"
+      class="w-11 h-11 flex-shrink-0 rounded-xl border border-outline-variant/40 bg-white object-contain p-1"
+      data-logo-fallback={initials}
+    />
+  ) : (
+    <span class="w-11 h-11 flex-shrink-0 rounded-xl bg-primary/10 text-primary dark:text-primary-fixed-dim font-bold text-sm flex items-center justify-center" aria-hidden="true">{initials}</span>
+  )}
+  <span class="flex-1 min-w-0 flex flex-col gap-1">
+    <span class="font-semibold text-[15px] leading-snug text-on-surface line-clamp-2">{job.title}</span>
+    <span class="text-[13px] text-on-surface-variant truncate">{job.company}{place && ` · ${place}`}</span>
+    <span class="flex flex-wrap items-center gap-1.5 mt-0.5">
+      {job.is_new && <span class="px-2 py-0.5 rounded-md text-xs font-semibold bg-primary/10 text-primary dark:text-primary-fixed-dim">Novo</span>}
+      <span class="px-2 py-0.5 rounded-md text-xs font-medium bg-secondary-container text-on-secondary-container">{formatModality(job.modality)}</span>
+      {salary && <span class="px-2 py-0.5 rounded-md text-xs font-semibold bg-primary/10 text-primary dark:text-primary-fixed-dim">{salary}</span>}
+      <span class="ml-auto text-xs text-on-surface-variant whitespace-nowrap">{postedLabel(job.posted_at)}</span>
+    </span>
+  </span>
+</a>
+
+<script>
+  // Logo quebrado vira as iniciais da empresa
+  document.querySelectorAll<HTMLImageElement>('img[data-logo-fallback]').forEach((img) => {
+    const swap = () => {
+      const span = document.createElement('span');
+      span.className = 'w-11 h-11 flex-shrink-0 rounded-xl bg-primary/10 text-primary dark:text-primary-fixed-dim font-bold text-sm flex items-center justify-center';
+      span.textContent = img.dataset.logoFallback || '';
+      img.replaceWith(span);
+    };
+    if (img.complete && img.naturalWidth === 0) swap();
+    else img.addEventListener('error', swap, { once: true });
+  });
+</script>

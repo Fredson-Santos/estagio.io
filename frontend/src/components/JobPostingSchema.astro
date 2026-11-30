@@ -3,25 +3,34 @@ interface Props {
   title: string;
   description?: string;
   datePosted?: string;
-  validThrough?: string;
+  validThrough?: string | null;
   employmentType: "FULL_TIME" | "PART_TIME" | "CONTRACTOR" | "TEMPORARY" | "INTERN" | "VOLUNTEER" | "PER_DIEM" | "OTHER";
   hiringOrganization: {
     name: string;
     sameAs?: string;
     logo?: string;
   };
-  jobLocation: {
+  /** Ausente quando a vaga não tem cidade; vagas remotas usam `remote` */
+  jobLocation?: {
     streetAddress?: string;
     addressLocality?: string;
     addressRegion?: string;
     postalCode?: string;
     addressCountry: string;
   };
+  /** Vaga 100% remota: vira jobLocationType TELECOMMUTE com o Brasil como requisito */
+  remote?: boolean;
   baseSalary?: {
     currency: string;
-    value: number;
+    minValue: number;
+    maxValue: number;
     unitText: "HOUR" | "DAY" | "WEEK" | "MONTH" | "YEAR";
   };
+  identifier?: {
+    name: string;
+    value: string;
+  };
+  directApply?: boolean;
 }
 
 const {
@@ -32,8 +41,13 @@ const {
   employmentType,
   hiringOrganization,
   jobLocation,
-  baseSalary
+  remote = false,
+  baseSalary,
+  identifier,
+  directApply,
 } = Astro.props;
+
+const location = jobLocation ?? (remote ? undefined : { addressCountry: 'BR' });
 
 const schema = {
   "@context": "https://schema.org/",
@@ -49,28 +63,40 @@ const schema = {
     ...(hiringOrganization.sameAs && { "sameAs": hiringOrganization.sameAs }),
     ...(hiringOrganization.logo && { "logo": hiringOrganization.logo })
   },
-  "jobLocation": {
-    "@type": "Place",
-    "address": {
-      "@type": "PostalAddress",
-      ...(jobLocation.streetAddress && { "streetAddress": jobLocation.streetAddress }),
-      ...(jobLocation.addressLocality && { "addressLocality": jobLocation.addressLocality }),
-      ...(jobLocation.addressRegion && { "addressRegion": jobLocation.addressRegion }),
-      ...(jobLocation.postalCode && { "postalCode": jobLocation.postalCode }),
-      "addressCountry": jobLocation.addressCountry
+  ...(location && {
+    "jobLocation": {
+      "@type": "Place",
+      "address": {
+        "@type": "PostalAddress",
+        ...(location.streetAddress && { "streetAddress": location.streetAddress }),
+        ...(location.addressLocality && { "addressLocality": location.addressLocality }),
+        ...(location.addressRegion && { "addressRegion": location.addressRegion }),
+        ...(location.postalCode && { "postalCode": location.postalCode }),
+        "addressCountry": location.addressCountry
+      }
     }
-  },
+  }),
+  ...(remote && {
+    "jobLocationType": "TELECOMMUTE",
+    "applicantLocationRequirements": { "@type": "Country", "name": "BR" }
+  }),
   ...(baseSalary && {
     "baseSalary": {
       "@type": "MonetaryAmount",
       "currency": baseSalary.currency,
       "value": {
         "@type": "QuantitativeValue",
-        "value": baseSalary.value,
+        ...(baseSalary.minValue === baseSalary.maxValue
+          ? { "value": baseSalary.minValue }
+          : { "minValue": baseSalary.minValue, "maxValue": baseSalary.maxValue }),
         "unitText": baseSalary.unitText
       }
     }
-  })
+  }),
+  ...(identifier && {
+    "identifier": { "@type": "PropertyValue", "name": identifier.name, "value": identifier.value }
+  }),
+  ...(directApply !== undefined && { "directApply": directApply }),
 };
 ---
 

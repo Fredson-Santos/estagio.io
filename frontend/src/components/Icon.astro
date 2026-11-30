@@ -1,0 +1,28 @@
+---
+import { ICONS, type IconName } from './icons';
+
+interface Props {
+  name: IconName;
+  size?: number;
+  class?: string;
+  [key: `data-${string}`]: string | undefined;
+}
+
+const { name, size = 20, class: className = '', ...rest } = Astro.props;
+---
+
+<svg
+  class={`flex-shrink-0 ${className}`.trim()}
+  width={size}
+  height={size}
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  aria-hidden="true"
+  focusable="false"
+  {...rest}
+  set:html={ICONS[name]}
+/>

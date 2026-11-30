@@ -43,3 +43,36 @@ describe('JobPostingSchema', () => {
     }
   });
 });
+
+describe('JobPostingSchema extras', () => {
+  async function schemaFor(props: Record<string, unknown>) {
+    const container = await AstroContainer.create();
+    const html = await container.renderToString(JobPostingSchema, {
+      props: { title: 'Estágio', employmentType: 'INTERN', hiringOrganization: { name: 'Empresa' }, ...props },
+    });
+    return JSON.parse(html.match(/<script type="application\/ld\+json">(.*?)<\/script>/s)![1]);
+  }
+
+  it('usa minValue/maxValue para faixa salarial', async () => {
+    const schema = await schemaFor({ baseSalary: { currency: 'BRL', minValue: 1500, maxValue: 1800, unitText: 'MONTH' } });
+    expect(schema.baseSalary.value).toEqual({ '@type': 'QuantitativeValue', minValue: 1500, maxValue: 1800, unitText: 'MONTH' });
+  });
+
+  it('vaga remota sem cidade vira TELECOMMUTE sem jobLocation', async () => {
+    const schema = await schemaFor({ remote: true });
+    expect(schema.jobLocationType).toBe('TELECOMMUTE');
+    expect(schema.applicantLocationRequirements).toEqual({ '@type': 'Country', name: 'BR' });
+    expect(schema.jobLocation).toBeUndefined();
+  });
+
+  it('vaga presencial sem cidade ainda informa o país', async () => {
+    const schema = await schemaFor({});
+    expect(schema.jobLocation.address.addressCountry).toBe('BR');
+  });
+
+  it('inclui identifier e directApply', async () => {
+    const schema = await schemaFor({ identifier: { name: 'Gupy', value: 'abc' }, directApply: false });
+    expect(schema.identifier).toEqual({ '@type': 'PropertyValue', name: 'Gupy', value: 'abc' });
+    expect(schema.directApply).toBe(false);
+  });
+});

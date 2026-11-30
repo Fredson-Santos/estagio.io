@@ -1,19 +1,30 @@
 ---
 import Layout from '../../layouts/Layout.astro';
 import JobPostingSchema from '../../components/JobPostingSchema.astro';
+import JobListItem from '../../components/JobListItem.astro';
+import Icon from '../../components/Icon.astro';
+import type { IconName } from '../../components/icons';
 import { formatModality } from '../../utils/modality';
 import { getAreaLabel } from '../../utils/areas';
 import { getPlatformName } from '../../utils/platform';
-import { fetchJob, getClientIp } from '../../lib/api';
-import type { Job, JobWithDisplay } from '../../lib/types';
+import { displayLocation, parseLocation } from '../../utils/location';
+import { formatSalary, parseSalary, salaryFromCents } from '../../utils/salary';
+import { postedLabel, shortDate } from '../../utils/date';
+import { fetchJob, fetchJobs, getClientIp } from '../../lib/api';
+import type { Job } from '../../lib/types';
 import { formatJobDescription } from '../../utils/formatDescription';
 import { sanitizeHtml } from '../../utils/sanitize';
 
 export const prerender = false;
 
-const { id } = Astro.params;
+const SITE_URL = 'https://estagio.io';
+// Áreas amplas demais para servir de critério de "vaga parecida" ou de breadcrumb
+const GENERIC_AREAS = new Set(['OUTROS', 'PROGRAMA_ESTAGIO']);
+// Acima disso a descrição começa recolhida, com "Ver descrição completa"
+const LONG_DESCRIPTION_CHARS = 700;
 
-let job: (JobWithDisplay & { platformName: string }) | null = null;
+const { id } = Astro.params;
+const clientIp = getClientIp(Astro.request);
 
 // ok: vaga ativa · closed: encerrada (410) · not_found: inexistente (404) · error: backend indisponível (503)
 type PageState = 'ok' | 'closed' | 'not_found' | 'error';
@@ -22,7 +33,7 @@ let state: PageState = 'ok';
 let data: Job | null = null;
 
 try {
-  data = await fetchJob(id as string, getClientIp(Astro.request));
+  data = await fetchJob(id as string, clientIp);
 } catch (e) {
   const status = Number((e as Error).message.replace('Backend ', ''));
   // 422 = id que não é UUID (validação do FastAPI): para o visitante, é vaga inexistente
@@ -45,62 +56,155 @@ if (state === 'not_found') {
   Astro.response.headers.set('Retry-After', '120');
 }
 
-if (state === 'ok' && data) {
-  const postedAt = data.posted_at ? new Date(data.posted_at) : null;
-  const now = new Date();
-  let postedLabel = 'Recente';
-  if (postedAt) {
-    const diffMs = now.getTime() - postedAt.getTime();
-    const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-    if (diffDays === 0) postedLabel = 'Hoje';
-    else if (diffDays === 1) postedLabel = 'Ontem';
-    else if (diffDays < 7) postedLabel = `Há ${diffDays} dias`;
-    else postedLabel = postedAt.toLocaleDateString('pt-BR');
+// ─── Contexto da vaga (área e cidade), usado no breadcrumb e nas vagas parecidas ───
+const specificArea = data?.area && !GENERIC_AREAS.has(data.area) ? data.area : null;
+const areaLabel = specificArea ? getAreaLabel(specificArea) : null;
+const parsedLocation = parseLocation(data?.location);
+const place = parsedLocation ? data!.location : null;
+// Vaga remota sem cidade: o critério de "parecida" passa a ser a modalidade
+const remoteOnly = !place && String(data?.modality || '').toUpperCase() === 'REMOTE' ? 'REMOTE' : null;
+
+function listingUrl(params: Record<string, string | null>): string {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) if (value) query.set(key, value);
+  const qs = query.toString();
+  return `/vagas${qs ? `?${qs}` : ''}`;
+}
+
+/** Até 4 vagas ativas da mesma área e cidade; se faltar, amplia só para a área (ou só a cidade). */
+async function loadSimilar(current: Job): Promise<Job[]> {
+  const attempts: Record<string, string>[] = [];
+  if (specificArea && place) attempts.push({ area: specificArea, location: place });
+  if (specificArea) attempts.push({ area: specificArea });
+  else if (place) {
+    attempts.push({ location: place });
+    // Cidade pequena: amplia para o estado (", RS" casa com "Cidade, RS")
+    attempts.push({ location: `, ${parsedLocation!.uf}` });
   }
+  else if (remoteOnly) attempts.push({ modality: remoteOnly });
 
-  const platformName = getPlatformName(data.source_url, data.source_name);
+  const found: Job[] = [];
+  for (const params of attempts) {
+    try {
+      const res = await fetchJobs(`/jobs?${new URLSearchParams({ ...params, limit: '7' })}`, clientIp);
+      for (const item of res.items) {
+        if (item.id !== current.id && !found.some((f) => f.id === item.id)) found.push(item);
+      }
+    } catch (e) {
+      console.error('Erro ao buscar vagas parecidas', e);
+      break;
+    }
+    if (found.length >= 4) break;
+  }
+  return found.slice(0, 4);
+}
 
-  job = {
+const similar = data && (state === 'ok' || state === 'closed') ? await loadSimilar(data) : [];
+// Sem área específica e com sugestões de outras cidades, a busca foi ampliada para o estado
+const broadenedToState = !specificArea && !!parsedLocation && similar.some((s) => s.location !== place);
+const similarUrl = broadenedToState
+  ? listingUrl({ location: `, ${parsedLocation!.uf}` })
+  : listingUrl({ area: specificArea, location: place, modality: specificArea ? null : remoteOnly });
+// Sem área específica a busca é só pela cidade: não dá para chamar de "parecidas"
+const similarHeading = !specificArea && parsedLocation
+  ? !broadenedToState
+    ? state === 'closed' ? `Vagas abertas em ${parsedLocation.city}` : `Outras vagas em ${parsedLocation.city}`
+    : state === 'closed' ? 'Vagas abertas na região' : 'Outras vagas na região'
+  : !specificArea && remoteOnly
+    ? state === 'closed' ? 'Vagas remotas abertas' : 'Outras vagas remotas'
+  : state === 'closed'
+    ? 'Vagas abertas parecidas'
+    : specificArea && parsedLocation && similar.every((s) => s.location === place)
+      ? `Vagas parecidas em ${parsedLocation.city}`
+      : 'Vagas parecidas';
+const similarLinkLabel = broadenedToState
+  ? `Ver vagas em todo o ${parsedLocation!.uf}`
+  : areaLabel && parsedLocation
+  ? `Ver todas as vagas de ${areaLabel} em ${parsedLocation.city}`
+  : areaLabel
+    ? `Ver todas as vagas de ${areaLabel}`
+    : parsedLocation
+      ? `Ver todas as vagas em ${parsedLocation.city}`
+      : remoteOnly
+        ? 'Ver todas as vagas remotas'
+        : 'Ver todas as vagas';
+
+// ─── Dados de exibição da vaga ativa ───
+const job = state === 'ok' && data ? (() => {
+  const salaryParsed = salaryFromCents(data.salary_min_cents, data.salary_max_cents) ?? parseSalary(data.salary);
+  const rawSalary = data.salary && data.salary.length <= 80 && !data.salary.includes('\n') && !data.salary.includes('<')
+    ? data.salary
+    : null;
+  return {
     id: data.id,
     title: data.title,
     company: data.company,
-    location: data.location || 'Remoto',
+    location: displayLocation(data.location, data.modality),
+    remote: String(data.modality || '').toUpperCase() === 'REMOTE',
     modality: formatModality(data.modality),
-    area: getAreaLabel(data.area),
+    area: getAreaLabel(data.area || ''),
     description: data.description || '',
-    salary: (data.salary && typeof data.salary === 'string' && data.salary.length <= 80 && !data.salary.includes('\n') && !data.salary.includes('<')) ? data.salary : null,
+    salary: formatSalary(salaryParsed) ?? rawSalary,
+    salaryParsed,
+    deadline: shortDate(data.deadline),
+    durationMonths: data.duration_months ?? null,
     logo: data.company_logo || undefined,
     sourceUrl: data.source_url || '#',
-    postedLabel,
+    postedLabel: postedLabel(data.posted_at),
     isNew: data.is_new || false,
     datePosted: data.posted_at || new Date().toISOString(),
-    platformName,
+    platformName: getPlatformName(data.source_url, data.source_name),
   };
-}
+})() : null;
 
 // Descrição sanitizada: exibida na página e usada no JSON-LD (o Google exige o mesmo conteúdo visível)
-const descriptionHtml = job ? sanitizeHtml(formatJobDescription(job.description || '')) : '';
+const descriptionHtml = job ? sanitizeHtml(formatJobDescription(job.description)) : '';
+const descriptionIsLong = descriptionHtml.replace(/<[^>]+>/g, '').length > LONG_DESCRIPTION_CHARS;
 
-const UNAVAILABLE: Record<UnavailableState, { title: string; heading: string; text: string; icon: string }> = {
+type Fact = { icon: IconName; label: string; value: string };
+const facts: Fact[] = job ? [
+  job.salary ? { icon: 'money', label: 'Bolsa', value: job.salary } : null,
+  { icon: 'building', label: 'Modalidade', value: job.modality },
+  // "Local: Remoto" só repetiria a modalidade
+  job.location && job.location.toLowerCase() !== job.modality.toLowerCase()
+    ? { icon: 'pin', label: 'Local', value: job.location }
+    : null,
+  job.deadline
+    ? { icon: 'calendar', label: 'Inscrições', value: `até ${job.deadline}` }
+    : { icon: 'clock', label: 'Publicada', value: job.postedLabel },
+].filter((f): f is Fact => f !== null) : [];
+
+// "Publicada hoje", "Publicada há 3 dias", "Publicada em 10/08/2026"
+const publishedPhrase = job
+  ? /^\d/.test(job.postedLabel) ? `Publicada em ${job.postedLabel}` : `Publicada ${job.postedLabel.toLowerCase()}`
+  : '';
+// A data de publicação já aparece nos fatos quando não há prazo de inscrição
+const metaLine = job
+  ? [job.deadline ? publishedPhrase : null, `Vaga original na ${job.platformName}`, job.durationMonths ? `${job.durationMonths} meses` : null]
+      .filter(Boolean)
+      .join(' · ')
+  : '';
+
+const UNAVAILABLE: Record<UnavailableState, { title: string; heading: string; text: string; icon: IconName }> = {
   closed: {
     title: data ? `Vaga encerrada: ${data.title} - ${data.company} | estagio.io` : 'Vaga encerrada | estagio.io',
     heading: 'Esta vaga foi encerrada',
     text: data
       ? `A vaga "${data.title}" na ${data.company} não está mais recebendo candidaturas.`
       : 'Esta vaga não está mais recebendo candidaturas.',
-    icon: 'event_busy',
+    icon: 'calendar-x',
   },
   not_found: {
     title: 'Vaga não encontrada | estagio.io',
     heading: 'Vaga não encontrada',
     text: 'A vaga que você procura não existe ou mudou de endereço.',
-    icon: 'search_off',
+    icon: 'search-x',
   },
   error: {
     title: 'Vaga temporariamente indisponível | estagio.io',
     heading: 'Não foi possível carregar a vaga',
     text: 'Nosso servidor está instável no momento. Tente novamente em alguns minutos.',
-    icon: 'cloud_off',
+    icon: 'cloud-off',
   },
 };
 const unavailable = state === 'ok' ? null : UNAVAILABLE[state];
@@ -109,38 +213,78 @@ const schemaData = job && {
   title: job.title,
   description: descriptionHtml || job.description,
   datePosted: job.datePosted,
+  validThrough: data?.deadline,
   employmentType: 'INTERN' as const,
   hiringOrganization: {
     name: job.company,
-    logo: job.logo,
+    // Logo hospedado por nós vem como caminho (/logos/...); o Google exige URL absoluta
+    logo: job.logo?.startsWith('/') ? `${SITE_URL}${job.logo}` : job.logo,
   },
-  jobLocation: {
-    addressLocality: job.location,
-    addressRegion: '',
-    addressCountry: 'BR',
-  },
+  jobLocation: parsedLocation
+    ? { addressLocality: parsedLocation.city, addressRegion: parsedLocation.uf, addressCountry: 'BR' }
+    : undefined,
+  remote: job.remote,
+  baseSalary: job.salaryParsed
+    ? { currency: 'BRL', minValue: job.salaryParsed.min, maxValue: job.salaryParsed.max, unitText: 'MONTH' as const }
+    : undefined,
+  identifier: { name: job.platformName, value: job.id },
+  directApply: false,
 };
+
 const currentQuery = Astro.url.searchParams.toString();
 const vagasUrl = `/vagas${currentQuery ? `?${currentQuery}` : ''}`;
+
+// Breadcrumb: Início › Vagas › Área › Cidade, com links reais para a listagem filtrada
+const crumbs: { label: string; href: string; id?: string }[] = [
+  { label: 'Início', href: '/' },
+  { label: 'Vagas', href: vagasUrl, id: 'breadcrumb-vagas-link' },
+  ...(areaLabel ? [{ label: areaLabel, href: listingUrl({ area: specificArea }) }] : []),
+  ...(parsedLocation ? [{ label: parsedLocation.city, href: listingUrl({ area: specificArea, location: place }) }] : []),
+];
+const breadcrumbSchema = {
+  '@context': 'https://schema.org',
+  '@type': 'BreadcrumbList',
+  itemListElement: crumbs.map((c, i) => ({
+    '@type': 'ListItem',
+    position: i + 1,
+    name: c.label,
+    item: `${SITE_URL}${c.href === vagasUrl ? '/vagas' : c.href}`,
+  })),
+};
 ---
 
 <Layout
   title={job ? `${job.title} - ${job.company} | estagio.io` : unavailable!.title}
   description={job
-    ? `Vaga de estágio: ${job.title} na ${job.company}. ${job.location}. Candidate-se agora no estagio.io.`
+    ? `Vaga de estágio: ${job.title} na ${job.company}.${job.location ? ` ${job.location}.` : ''}${job.salary ? ` Bolsa: ${job.salary}.` : ''} Candidate-se agora no estagio.io.`
     : unavailable!.text}
   noindex={!job}
+  iconFont={false}
 >
   {unavailable && (
-    <div class="pt-32 pb-16 px-gutter" data-job-state={state}>
-      <div class="max-w-xl mx-auto w-full text-center bg-surface-container-lowest rounded-xl border border-outline-variant p-8 shadow-sm">
-        <span class="material-symbols-outlined text-[48px] text-primary">{unavailable.icon}</span>
-        <h1 class="font-headline-lg text-headline-lg text-on-surface mt-4 mb-3">{unavailable.heading}</h1>
-        <p class="font-body-md text-body-md text-on-surface-variant mb-6">{unavailable.text}</p>
-        <a href="/vagas" class="inline-flex items-center justify-center gap-2 px-6 py-3 bg-primary text-on-primary rounded-xl font-medium hover:brightness-110 transition-all">
-          <span class="material-symbols-outlined text-[20px]">search</span>
-          Ver vagas abertas
-        </a>
+    <div class="pt-24 pb-16 px-gutter" data-job-state={state}>
+      <div class="max-w-3xl mx-auto w-full flex flex-col gap-6">
+        <section class="text-center bg-surface-container-lowest rounded-xl border border-outline-variant p-6 sm:p-8 shadow-sm flex flex-col items-center">
+          <Icon name={unavailable.icon} size={44} class="text-primary" />
+          <h1 class="font-headline-lg text-headline-lg-mobile sm:text-headline-lg text-on-surface mt-4 mb-3">{unavailable.heading}</h1>
+          <p class="font-body-md text-body-md text-on-surface-variant mb-6 max-w-prose">{unavailable.text}</p>
+          <a href={similar.length ? similarUrl : '/vagas'} class="inline-flex items-center justify-center gap-2 min-h-12 px-6 py-3 bg-primary text-on-primary rounded-xl font-medium hover:brightness-110 transition-all">
+            <Icon name="search" />
+            Ver vagas abertas
+          </a>
+        </section>
+
+        {similar.length > 0 && (
+          <section aria-labelledby="similar-title" class="flex flex-col gap-3">
+            <h2 id="similar-title" class="text-lg font-bold text-on-surface">{similarHeading}</h2>
+            <div class="grid gap-2.5 sm:grid-cols-2">
+              {similar.map((s) => <JobListItem job={s} />)}
+            </div>
+            <a href={similarUrl} class="self-center inline-flex items-center gap-1 min-h-11 text-sm font-semibold text-primary dark:text-primary-fixed-dim">
+              {similarLinkLabel} <Icon name="arrow-right" size={18} />
+            </a>
+          </section>
+        )}
       </div>
     </div>
   )}
@@ -148,184 +292,217 @@ const vagasUrl = `/vagas${currentQuery ? `?${currentQuery}` : ''}`;
   {job && schemaData && (
   <Fragment>
   <JobPostingSchema {...schemaData} />
+  <script type="application/ld+json" is:inline set:html={JSON.stringify(breadcrumbSchema).replace(/</g, '\\u003c')} />
 
-  <div class="pt-24 pb-16 px-gutter">
-    <div class="max-w-container-max mx-auto w-full">
+  <div class="pt-20 sm:pt-24 pb-10 px-gutter">
+    <div class="max-w-3xl mx-auto w-full flex flex-col gap-4">
 
       <!-- Breadcrumb -->
-      <nav class="mb-6 flex items-center gap-2 text-body-sm font-body-sm text-on-surface-variant" aria-label="Breadcrumb">
-        <a href="/" class="hover:text-primary transition-colors">Início</a>
-        <span class="material-symbols-outlined text-[16px] text-outline">chevron_right</span>
-        <a href={vagasUrl} id="breadcrumb-vagas-link" class="hover:text-primary transition-colors">Vagas</a>
-        <span class="material-symbols-outlined text-[16px] text-outline">chevron_right</span>
-        <span class="text-on-surface truncate flex-1 min-w-0">{job.title}</span>
+      <nav aria-label="Breadcrumb" class="-mx-1 overflow-x-auto whitespace-nowrap text-body-sm font-body-sm text-on-surface-variant [scrollbar-width:none]">
+        <ol class="flex items-center gap-0.5">
+          {crumbs.map((c, i) => (
+            <li class="flex items-center gap-0.5">
+              {i > 0 && <Icon name="chevron-right" size={16} class="text-outline" />}
+              <a href={c.href} id={c.id} class={`inline-flex items-center min-h-9 px-1 transition-colors hover:text-primary ${i >= 2 ? 'text-primary dark:text-primary-fixed-dim font-medium' : ''}`}>{c.label}</a>
+            </li>
+          ))}
+        </ol>
       </nav>
 
-      <!-- Job Header Card -->
-      <section class="bg-surface-container-lowest rounded-xl border border-outline-variant overflow-hidden mb-6 shadow-sm job-header-card">
-        <!-- Accent bar -->
-        <div class="h-1.5 bg-primary w-full"></div>
-
-        <div class="p-5 sm:p-6 md:p-8 relative">
-          <!-- Share button (top-right corner) -->
-          <button
-            id="share-btn"
-            aria-label="Compartilhar vaga"
-            class="absolute top-4 right-4 p-2.5 text-on-surface-variant hover:bg-surface-container-high rounded-full transition-colors"
-          >
-            <span class="material-symbols-outlined text-[20px]">share</span>
-          </button>
-
-          <!-- Main Layout Container -->
-          <div class="flex flex-col gap-5">
-
-            <!-- Top Row: Logo + Title & Company -->
-            <div class="flex items-start gap-3.5 pr-8">
-              {job.logo ? (
-                <img
-                  src={job.logo}
-                  alt={`Logo ${job.company}`}
-                  class="w-12 h-12 sm:w-14 sm:h-14 object-contain rounded-xl border border-outline-variant/40 p-1.5 bg-white flex-shrink-0"
-                />
-              ) : (
-                <div class="w-12 h-12 sm:w-14 sm:h-14 rounded-xl border border-outline-variant/40 bg-primary/10 flex items-center justify-center flex-shrink-0">
-                  <span class="font-bold text-primary text-lg sm:text-xl">{job.company.substring(0, 2).toUpperCase()}</span>
-                </div>
-              )}
-
-              <div class="flex-1 min-w-0">
-                <!-- Title -->
-                <h1 class="text-lg sm:text-2xl font-bold text-on-surface leading-snug mb-1.5">
-                  {job.title}
-                </h1>
-
-                <!-- Company & Badges -->
-                <div class="flex flex-wrap items-center gap-2 text-body-sm">
-                  <span class="font-medium text-on-surface-variant flex items-center gap-1">
-                    <span class="material-symbols-outlined text-[16px] text-outline">business</span>
-                    {job.company}
-                  </span>
-                  <span class="text-outline/30">•</span>
-                  <span class="bg-secondary-container/60 text-on-secondary-container text-xs px-2.5 py-0.5 rounded-full font-medium inline-flex items-center gap-1">
-                    <span class="material-symbols-outlined text-[12px]">label</span>
-                    {job.area}
-                  </span>
-                  {job.isNew && (
-                    <span class="bg-primary/10 text-primary text-xs px-2.5 py-0.5 rounded-full font-semibold">
-                      Novo
-                    </span>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            <!-- Metadata Pills Row -->
-            <div class="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 text-body-sm text-on-surface-variant pt-3 border-t border-outline-variant/20">
-              <div class="flex items-center gap-2 bg-surface-container-low/60 px-3 py-2 rounded-lg border border-outline-variant/30">
-                <span class="material-symbols-outlined text-[18px] text-primary flex-shrink-0">apartment</span>
-                <span class="font-medium text-xs sm:text-sm truncate">{job.modality}</span>
-              </div>
-              <div class="flex items-center gap-2 bg-surface-container-low/60 px-3 py-2 rounded-lg border border-outline-variant/30">
-                <span class="material-symbols-outlined text-[18px] text-primary flex-shrink-0">location_on</span>
-                <span class="font-medium text-xs sm:text-sm truncate">{job.location}</span>
-              </div>
-              <div class="flex items-center gap-2 bg-surface-container-low/60 px-3 py-2 rounded-lg border border-outline-variant/30 col-span-2 sm:col-auto">
-                <span class="font-medium text-xs sm:text-sm truncate">Via {job.platformName}</span>
-              </div>
-              {job.salary && (
-                <div class="flex items-center gap-2 bg-surface-container-low/60 px-3 py-2 rounded-lg border border-outline-variant/30 col-span-2 sm:col-auto">
-                  <span class="material-symbols-outlined text-[18px] text-primary flex-shrink-0">payments</span>
-                  <span class="font-medium text-xs sm:text-sm truncate">{job.salary}</span>
-                </div>
-              )}
-              <div class="flex items-center gap-2 bg-surface-container-low/60 px-3 py-2 rounded-lg border border-outline-variant/30 col-span-2 sm:col-auto">
-                <span class="material-symbols-outlined text-[18px] text-primary flex-shrink-0">schedule</span>
-                <span class="font-medium text-xs sm:text-sm truncate">{job.postedLabel}</span>
-              </div>
-            </div>
-
-            <!-- Action Buttons (Full width on mobile) -->
-            <div class="pt-2 border-t border-outline-variant/30 flex flex-col sm:flex-row gap-3 w-full">
-              <a
-                id="apply-btn"
-                href={job.sourceUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                class="w-full sm:w-auto flex-1 inline-flex items-center justify-center gap-2 px-6 py-3.5 bg-primary text-on-primary rounded-xl font-medium text-body-md hover:brightness-110 active:scale-[0.98] transition-all shadow-sm"
-              >
-                <span class="material-symbols-outlined text-[20px]">open_in_new</span>
-                Candidatar-se na {job.platformName}
-              </a>
-              <button
-                id="save-tracker-btn"
-                type="button"
-                data-job-title={job.title}
-                data-job-company={job.company}
-                data-job-location={job.location}
-                data-job-modality={job.modality}
-                data-job-url={job.sourceUrl}
-                class="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3.5 bg-surface-container border border-outline-variant text-on-surface rounded-xl font-medium text-body-md hover:bg-surface-container-high active:scale-[0.98] transition-all cursor-pointer"
-              >
-                <span class="material-symbols-outlined text-[20px]" id="save-tracker-icon">bookmark_add</span>
-                <span id="save-tracker-text">Salvar no Tracker</span>
-              </button>
-              <button
-                id="copy-link-btn"
-                type="button"
-                class="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3.5 bg-surface-container border border-outline-variant text-on-surface rounded-xl font-medium text-body-md hover:bg-surface-container-high active:scale-[0.98] transition-all cursor-pointer"
-              >
-                <span class="material-symbols-outlined text-[20px]">link</span>
-                Copiar link
-              </button>
-            </div>
-
+      <!-- Cabeçalho da vaga: tudo que decide o clique fica visível sem rolar -->
+      <section class="bg-surface-container-lowest rounded-xl border border-outline-variant p-4 sm:p-6 md:p-8 flex flex-col gap-4 shadow-sm">
+        <div class="flex items-center gap-3">
+          {job.logo && (
+            <img
+              src={job.logo}
+              alt={`Logo ${job.company}`}
+              width="56"
+              height="56"
+              decoding="async"
+              data-job-logo
+              class="w-14 h-14 object-contain rounded-xl border border-outline-variant/40 p-1.5 bg-white flex-shrink-0"
+            />
+          )}
+          <!-- Iniciais: sem logo, ou quando o logo da fonte não carrega -->
+          <div data-job-logo-initials hidden={!!job.logo} class="w-14 h-14 rounded-xl border border-outline-variant/40 bg-primary/10 flex items-center justify-center flex-shrink-0" aria-hidden="true">
+            <span class="font-bold text-primary dark:text-primary-fixed-dim text-lg">{job.company.substring(0, 2).toUpperCase()}</span>
           </div>
+          <div class="flex flex-wrap gap-1.5">
+            {job.isNew && <span class="px-2 py-0.5 rounded-md text-xs font-semibold bg-primary/10 text-primary dark:text-primary-fixed-dim">Novo</span>}
+            {job.area && (
+              <span class="px-2 py-0.5 rounded-md text-xs font-medium bg-secondary-container text-on-secondary-container inline-flex items-center gap-1">
+                <Icon name="tag" size={12} />{job.area}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div>
+          <h1 class="text-[22px] sm:text-[28px] leading-tight font-bold tracking-tight text-on-surface text-balance">{job.title}</h1>
+          <p class="mt-1.5 text-[15px] font-semibold text-on-surface-variant">{job.company}</p>
+        </div>
+
+        <dl class="grid grid-cols-2 gap-2">
+          {facts.map((f, i) => (
+            <div class:list={['flex items-center gap-2.5 p-3 rounded-lg bg-surface-container-low border border-outline-variant/50 min-w-0', { 'col-span-2': facts.length % 2 === 1 && i === facts.length - 1 }]}>
+              <Icon name={f.icon} size={22} class="text-primary dark:text-primary-fixed-dim" />
+              <div class="min-w-0">
+                <dt class="text-[11px] uppercase tracking-wider font-semibold text-on-surface-variant">{f.label}</dt>
+                <dd class="text-sm font-semibold text-on-surface break-words">{f.value}</dd>
+              </div>
+            </div>
+          ))}
+        </dl>
+
+        <p class="text-[13px] text-on-surface-variant">{metaLine}</p>
+
+        <!-- Ações no tablet/desktop (no celular ficam na barra fixa do rodapé) -->
+        <div class="hidden sm:flex gap-3 pt-4 border-t border-outline-variant/40">
+          <a
+            id="apply-btn"
+            href={job.sourceUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="flex-1 inline-flex items-center justify-center gap-2 px-6 py-3.5 bg-primary text-on-primary rounded-xl font-semibold text-body-md hover:brightness-110 active:scale-[0.98] transition-all shadow-sm"
+          >
+            Candidatar-se na {job.platformName}
+            <Icon name="external" />
+          </a>
+          <button
+            id="save-tracker-btn"
+            type="button"
+            data-save-tracker
+            data-job-title={job.title}
+            data-job-company={job.company}
+            data-job-location={job.location ?? ''}
+            data-job-modality={job.modality}
+            data-job-url={job.sourceUrl}
+            class="inline-flex items-center justify-center gap-2 px-5 py-3.5 bg-surface-container border border-outline-variant text-on-surface rounded-xl font-medium text-body-md hover:bg-surface-container-high active:scale-[0.98] transition-all cursor-pointer"
+          >
+            <Icon name="bookmark" data-saved-icon="off" />
+            <Icon name="bookmark-check" class="hidden" data-saved-icon="on" />
+            <span data-save-label>Salvar no Tracker</span>
+          </button>
+          <button
+            type="button"
+            data-share
+            class="inline-flex items-center justify-center gap-2 px-5 py-3.5 bg-surface-container border border-outline-variant text-on-surface rounded-xl font-medium text-body-md hover:bg-surface-container-high active:scale-[0.98] transition-all cursor-pointer"
+          >
+            <Icon name="share" />
+            <span data-share-label>Compartilhar</span>
+          </button>
         </div>
       </section>
 
       <!-- Descrição da vaga -->
       {descriptionHtml && (
-        <section class="bg-surface-container-lowest rounded-xl border border-outline-variant p-5 sm:p-6 md:p-8 shadow-sm job-desc-card" aria-labelledby="job-description-title">
+        <section class="bg-surface-container-lowest rounded-xl border border-outline-variant p-4 sm:p-6 md:p-8 shadow-sm" aria-labelledby="job-description-title">
           <h2 id="job-description-title" class="text-headline-sm font-headline-sm text-on-surface mb-4 flex items-center gap-2">
-            <span class="material-symbols-outlined text-[22px] text-primary">description</span>
+            <Icon name="document" size={22} class="text-primary dark:text-primary-fixed-dim" />
             Descrição da vaga
           </h2>
-          <div class="text-on-surface-variant font-body-md text-body-md leading-relaxed description-content" set:html={descriptionHtml} />
+          <div
+            id="job-description"
+            class:list={['text-on-surface-variant font-body-md text-body-md leading-relaxed description-content scroll-mt-24', { 'is-collapsed': descriptionIsLong }]}
+            set:html={descriptionHtml}
+          />
+          {descriptionIsLong && (
+            <button
+              type="button"
+              id="description-toggle"
+              aria-expanded="false"
+              aria-controls="job-description"
+              class="mt-3 w-full min-h-11 inline-flex items-center justify-center gap-1 rounded-xl border border-outline-variant bg-surface-container-low text-primary dark:text-primary-fixed-dim font-semibold text-sm cursor-pointer"
+            >
+              <span data-toggle-label>Ver descrição completa</span>
+              <Icon name="chevron-down" class="transition-transform" data-toggle-icon />
+            </button>
+          )}
+        </section>
+      )}
+
+      <!-- Vagas parecidas: mais páginas por visita e links internos -->
+      {similar.length > 0 && (
+        <section aria-labelledby="similar-title" class="flex flex-col gap-3 mt-2">
+          <h2 id="similar-title" class="text-lg font-bold text-on-surface">{similarHeading}</h2>
+          <div class="grid gap-2.5 sm:grid-cols-2">
+            {similar.map((s) => <JobListItem job={s} />)}
+          </div>
+          <a href={similarUrl} class="self-center inline-flex items-center gap-1 min-h-11 text-sm font-semibold text-primary dark:text-primary-fixed-dim text-center">
+            {similarLinkLabel} <Icon name="arrow-right" size={18} />
+          </a>
         </section>
       )}
 
     </div>
   </div>
 
-  <!-- Toast / Popup de Confirmação do Tracker (fora do container de conteúdo para evitar bug de posicionamento fixed com transform em ancestral) -->
-  <div class="fixed bottom-6 left-0 right-0 z-50 flex justify-center px-4 pointer-events-none">
+  <!-- Barra de ação fixa no celular: candidatar, salvar e compartilhar sempre à mão -->
+  <div id="mobile-apply-bar" class="sm:hidden fixed inset-x-0 bottom-0 z-40 bg-surface-container-lowest/95 backdrop-blur border-t border-outline-variant px-3 pt-2.5" style="padding-bottom: max(10px, env(safe-area-inset-bottom))">
+    <div class="flex items-center gap-2">
+      <button
+        type="button"
+        data-save-tracker
+        data-job-title={job.title}
+        data-job-company={job.company}
+        data-job-location={job.location ?? ''}
+        data-job-modality={job.modality}
+        data-job-url={job.sourceUrl}
+        aria-label="Salvar no Tracker"
+        class="w-12 h-12 flex-shrink-0 flex items-center justify-center rounded-xl border border-outline-variant text-on-surface active:scale-95 transition-all"
+      >
+        <Icon name="bookmark" size={22} data-saved-icon="off" />
+        <Icon name="bookmark-check" size={22} class="hidden" data-saved-icon="on" />
+      </button>
+      <button
+        type="button"
+        data-share
+        aria-label="Compartilhar vaga"
+        class="w-12 h-12 flex-shrink-0 flex items-center justify-center rounded-xl border border-outline-variant text-on-surface active:scale-95 transition-all"
+      >
+        <Icon name="share" size={22} />
+      </button>
+      <a
+        id="apply-btn-mobile"
+        href={job.sourceUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        class="flex-1 h-12 inline-flex items-center justify-center gap-2 rounded-xl bg-primary text-on-primary font-semibold text-base active:scale-[0.98] transition-transform"
+      >
+        Candidatar-se
+        <Icon name="external" size={18} />
+      </a>
+    </div>
+    <p class="text-center text-[11px] text-on-surface-variant mt-1">Você será levado para a {job.platformName}</p>
+  </div>
+
+  <!-- Toast de confirmação (fora do container de conteúdo para evitar bug de posicionamento fixed com transform em ancestral) -->
+  <div class="fixed bottom-28 sm:bottom-6 left-0 right-0 z-50 flex justify-center px-4 pointer-events-none">
     <div
       id="tracker-toast"
-      role="alert"
+      role="status"
       aria-live="polite"
-      class="w-full min-w-[300px] max-w-sm sm:max-w-md bg-surface-container-lowest dark:bg-[#1e293b] border border-outline-variant/60 dark:border-slate-700 shadow-2xl rounded-2xl p-4 transition-all duration-300 translate-y-8 opacity-0 pointer-events-none"
+      class="w-full max-w-[24rem] sm:max-w-[28rem] bg-surface-container-lowest dark:bg-[#1e293b] border border-outline-variant/60 dark:border-slate-700 shadow-2xl rounded-2xl p-4 transition-all duration-300 translate-y-8 opacity-0 pointer-events-none"
     >
       <div class="flex items-start gap-3">
-        <div id="tracker-toast-icon-wrapper" class="w-10 h-10 rounded-xl bg-primary/10 dark:bg-primary/20 text-primary dark:text-primary-fixed-dim flex items-center justify-center flex-shrink-0">
-          <span class="material-symbols-outlined text-[24px]" id="tracker-toast-icon">bookmark_added</span>
+        <div class="w-10 h-10 rounded-xl bg-primary/10 dark:bg-primary/20 text-primary dark:text-primary-fixed-dim flex items-center justify-center flex-shrink-0">
+          <Icon name="bookmark-check" size={22} />
         </div>
         <div class="flex-1 min-w-0">
-          <h4 id="tracker-toast-title" class="font-semibold text-on-surface dark:text-white text-sm">
+          <p id="tracker-toast-title" class="font-semibold text-on-surface dark:text-white text-sm">
             Vaga salva no Tracker!
-          </h4>
+          </p>
           <p id="tracker-toast-desc" class="text-xs text-on-surface-variant dark:text-slate-300 mt-0.5 leading-snug">
             Acompanhe o processo em Minhas candidaturas.
           </p>
-          <div class="mt-3 flex items-center gap-2">
+          <div id="tracker-toast-actions" class="mt-3 flex items-center gap-2">
             <a
               id="tracker-toast-link"
               href="/tracker"
-              target="_blank"
-              rel="noopener noreferrer"
               class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:brightness-110 active:scale-95 transition-all shadow-sm"
             >
               <span>Ver no Tracker</span>
-              <span class="material-symbols-outlined text-[16px]">arrow_forward</span>
+              <Icon name="arrow-right" size={16} />
             </a>
           </div>
         </div>
@@ -335,7 +512,7 @@ const vagasUrl = `/vagas${currentQuery ? `?${currentQuery}` : ''}`;
           aria-label="Fechar notificação"
           class="text-on-surface-variant hover:text-on-surface dark:text-slate-400 dark:hover:text-white p-1 rounded-lg hover:bg-surface-container-high transition-colors cursor-pointer"
         >
-          <span class="material-symbols-outlined text-[18px]">close</span>
+          <Icon name="x" size={18} />
         </button>
       </div>
     </div>
@@ -344,16 +521,20 @@ const vagasUrl = `/vagas${currentQuery ? `?${currentQuery}` : ''}`;
   )}
 </Layout>
 
+<style is:global>
+  /* Espaço para a barra fixa não cobrir o rodapé no celular */
+  @media (max-width: 639px) {
+    body:has(#mobile-apply-bar) { padding-bottom: 96px; }
+  }
+</style>
+
 <style>
-  .job-header-card {
-    animation: slideUp 0.4s ease both;
-  }
-  .job-desc-card {
-    animation: slideUp 0.4s ease 0.1s both;
-  }
-  @keyframes slideUp {
-    from { opacity: 0; transform: translateY(16px); }
-    to   { opacity: 1; transform: translateY(0);    }
+  /* Descrição longa começa recolhida; o conteúdo continua no HTML (indexável) */
+  .description-content.is-collapsed {
+    max-height: 280px;
+    overflow: hidden;
+    -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent);
+    mask-image: linear-gradient(to bottom, #000 70%, transparent);
   }
 
   /* Estilização para o HTML da descrição vinda de fontes como Gupy/Eureca */
@@ -375,8 +556,12 @@ const vagasUrl = `/vagas${currentQuery ? `?${currentQuery}` : ''}`;
     margin-top: 1.5rem;
     margin-bottom: 0.75rem;
     font-size: 1.05rem;
-    text-transform: uppercase;
-    letter-spacing: 0.025em;
+    line-height: 1.4;
+  }
+  .description-content :global(> :first-child) {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: 0;
   }
   .description-content :global(ul),
   .description-content :global(ol) {
@@ -400,6 +585,7 @@ const vagasUrl = `/vagas${currentQuery ? `?${currentQuery}` : ''}`;
   .description-content :global(a) {
     color: var(--color-primary);
     text-decoration: underline;
+    overflow-wrap: anywhere;
   }
 </style>
 
@@ -415,103 +601,127 @@ const vagasUrl = `/vagas${currentQuery ? `?${currentQuery}` : ''}`;
     }
   }
 
-  // Share button
-  const shareBtn = document.getElementById('share-btn');
-  const copyLinkBtn = document.getElementById('copy-link-btn');
-  const currentUrl = window.location.href;
-
-  function copyToClipboard() {
-    navigator.clipboard.writeText(currentUrl).then(() => {
-      const btn = copyLinkBtn;
-      if (!btn) return;
-      const icon = btn.querySelector('.material-symbols-outlined');
-      if (icon) icon.textContent = 'check';
-      btn.innerHTML = `<span class="material-symbols-outlined text-[20px]">check</span> Link copiado!`;
-      setTimeout(() => {
-        btn.innerHTML = `<span class="material-symbols-outlined text-[20px]">link</span> Copiar link`;
-      }, 2000);
-    });
+  // ─── Logo quebrado vira as iniciais da empresa ───
+  const jobLogo = document.querySelector<HTMLImageElement>('img[data-job-logo]');
+  if (jobLogo) {
+    const showInitials = () => {
+      jobLogo.remove();
+      document.querySelector<HTMLElement>('[data-job-logo-initials]')?.removeAttribute('hidden');
+    };
+    if (jobLogo.complete && jobLogo.naturalWidth === 0) showInitials();
+    else jobLogo.addEventListener('error', showInitials, { once: true });
   }
 
-  shareBtn?.addEventListener('click', () => {
-    if (navigator.share) {
-      navigator.share({ url: currentUrl, title: document.title });
-    } else {
-      copyToClipboard();
-    }
-  });
-
-  copyLinkBtn?.addEventListener('click', copyToClipboard);
-
-  // Tracker Save Button & Toast Logic
-  const saveTrackerBtn = document.getElementById('save-tracker-btn') as HTMLButtonElement | null;
-  const saveTrackerIcon = document.getElementById('save-tracker-icon');
-  const saveTrackerText = document.getElementById('save-tracker-text');
-  const trackerToast = document.getElementById('tracker-toast');
-  const trackerToastTitle = document.getElementById('tracker-toast-title');
-  const trackerToastDesc = document.getElementById('tracker-toast-desc');
-  const trackerToastDismissX = document.getElementById('tracker-toast-dismiss-x');
-
+  // ─── Toast ───
+  const toast = document.getElementById('tracker-toast');
+  const toastTitle = document.getElementById('tracker-toast-title');
+  const toastDesc = document.getElementById('tracker-toast-desc');
+  const toastActions = document.getElementById('tracker-toast-actions');
   let toastTimeout: ReturnType<typeof setTimeout> | null = null;
 
   function hideToast() {
-    if (!trackerToast) return;
-    trackerToast.classList.add('translate-y-8', 'opacity-0', 'pointer-events-none');
-    trackerToast.classList.remove('translate-y-0', 'opacity-100', 'pointer-events-auto');
+    toast?.classList.add('translate-y-8', 'opacity-0', 'pointer-events-none');
+    toast?.classList.remove('translate-y-0', 'opacity-100', 'pointer-events-auto');
   }
 
-  function showToast(title: string, desc: string) {
-    if (!trackerToast) return;
-    if (trackerToastTitle) trackerToastTitle.textContent = title;
-    if (trackerToastDesc) trackerToastDesc.textContent = desc;
-
-    trackerToast.classList.remove('translate-y-8', 'opacity-0', 'pointer-events-none');
-    trackerToast.classList.add('translate-y-0', 'opacity-100', 'pointer-events-auto');
-
+  function showToast(title: string, desc: string, withTrackerLink = true) {
+    if (!toast) return;
+    if (toastTitle) toastTitle.textContent = title;
+    if (toastDesc) toastDesc.textContent = desc;
+    toastActions?.classList.toggle('hidden', !withTrackerLink);
+    toast.classList.remove('translate-y-8', 'opacity-0', 'pointer-events-none');
+    toast.classList.add('translate-y-0', 'opacity-100', 'pointer-events-auto');
     if (toastTimeout) clearTimeout(toastTimeout);
-    toastTimeout = setTimeout(() => {
-      hideToast();
-    }, 6000);
+    toastTimeout = setTimeout(hideToast, 6000);
   }
 
-  trackerToastDismissX?.addEventListener('click', hideToast);
+  document.getElementById('tracker-toast-dismiss-x')?.addEventListener('click', hideToast);
 
-  if (saveTrackerBtn) {
-    const jobTitle = saveTrackerBtn.dataset.jobTitle || '';
-    const jobCompany = saveTrackerBtn.dataset.jobCompany || '';
-    const jobLocation = saveTrackerBtn.dataset.jobLocation || '';
-    const jobModality = saveTrackerBtn.dataset.jobModality || '';
-    const jobUrl = saveTrackerBtn.dataset.jobUrl || '';
+  // ─── Compartilhar: menu nativo do celular (WhatsApp etc.); sem ele, copia o link ───
+  const shareUrl = window.location.origin + window.location.pathname;
 
-    function markAsSaved() {
-      if (saveTrackerText) saveTrackerText.textContent = 'Salva no Tracker';
-      if (saveTrackerIcon) saveTrackerIcon.textContent = 'bookmark_added';
-      saveTrackerBtn?.classList.add('bg-primary/10', 'text-primary', 'border-primary/30');
-      saveTrackerBtn?.classList.remove('bg-surface-container', 'text-on-surface');
+  async function copyLink(): Promise<boolean> {
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      return true;
+    } catch {
+      return false;
     }
+  }
 
-    // Verifica se já está salvo no localStorage ao carregar a página
-    const currentCards = loadCards();
-    if (isJobSaved(currentCards, { cargo: jobTitle, empresa: jobCompany, link: jobUrl })) {
+  document.querySelectorAll<HTMLButtonElement>('[data-share]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (navigator.share) {
+        try {
+          await navigator.share({ title: document.title, url: shareUrl });
+        } catch {
+          // Visitante cancelou o compartilhamento: nada a fazer
+        }
+        return;
+      }
+      const copied = await copyLink();
+      showToast(
+        copied ? 'Link copiado!' : 'Não foi possível copiar o link',
+        copied ? 'Cole no WhatsApp ou onde quiser compartilhar.' : shareUrl,
+        false,
+      );
+      const label = btn.querySelector('[data-share-label]');
+      if (copied && label) {
+        label.textContent = 'Link copiado';
+        setTimeout(() => { label.textContent = 'Compartilhar'; }, 2000);
+      }
+    });
+  });
+
+  // ─── Descrição longa: ver mais / mostrar menos ───
+  const descToggle = document.getElementById('description-toggle');
+  const description = document.getElementById('job-description');
+  descToggle?.addEventListener('click', () => {
+    const expanded = description?.classList.toggle('is-collapsed') === false;
+    descToggle.setAttribute('aria-expanded', String(expanded));
+    const label = descToggle.querySelector('[data-toggle-label]');
+    if (label) label.textContent = expanded ? 'Mostrar menos' : 'Ver descrição completa';
+    descToggle.querySelector('[data-toggle-icon]')?.classList.toggle('rotate-180', expanded);
+    if (!expanded) description?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  });
+
+  // ─── Salvar no Tracker (botão do card e da barra fixa ficam sincronizados) ───
+  const saveButtons = document.querySelectorAll<HTMLButtonElement>('[data-save-tracker]');
+  const first = saveButtons[0];
+
+  function markAsSaved() {
+    saveButtons.forEach((btn) => {
+      btn.querySelector('[data-saved-icon="off"]')?.classList.add('hidden');
+      btn.querySelector('[data-saved-icon="on"]')?.classList.remove('hidden');
+      btn.classList.add('bg-primary/10', 'text-primary', 'border-primary/30');
+      btn.classList.remove('bg-surface-container', 'text-on-surface');
+      btn.setAttribute('aria-label', 'Salva no Tracker');
+      const label = btn.querySelector('[data-save-label]');
+      if (label) label.textContent = 'Salva no Tracker';
+    });
+  }
+
+  if (first) {
+    const job = {
+      cargo: first.dataset.jobTitle || '',
+      empresa: first.dataset.jobCompany || '',
+      local: first.dataset.jobLocation || '',
+      modalidade: first.dataset.jobModality || '',
+      link: first.dataset.jobUrl || window.location.href,
+    };
+
+    if (isJobSaved(loadCards(), { cargo: job.cargo, empresa: job.empresa, link: job.link })) {
       markAsSaved();
     }
 
-    saveTrackerBtn.addEventListener('click', () => {
-      const result = saveJobToStorage({
-        cargo: jobTitle,
-        empresa: jobCompany,
-        local: jobLocation,
-        modalidade: jobModality,
-        link: jobUrl || window.location.href,
-      });
-
+    saveButtons.forEach((btn) => btn.addEventListener('click', () => {
+      const result = saveJobToStorage(job);
       markAsSaved();
-
       if (result.alreadySaved) {
         showToast('Vaga já está no seu Tracker!', 'Acesse Minhas candidaturas para acompanhar o processo.');
       } else if (result.success) {
         showToast('Vaga salva no Tracker!', 'Acompanhe o processo em Minhas candidaturas.');
       }
-    });
+    }));
   }
 </script>

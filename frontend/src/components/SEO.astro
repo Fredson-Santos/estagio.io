@@ -6,6 +6,8 @@ interface Props {
   type?: string;
   image?: string;
   noindex?: boolean;
+  /** Páginas já migradas para ícones SVG não precisam da fonte Material Symbols */
+  iconFont?: boolean;
 }
 
 const SITE_URL = 'https://estagio.io';
@@ -28,6 +30,7 @@ const {
   canonical = buildCanonical(Astro.url),
   type = "website",
   image = DEFAULT_OG_IMAGE,
+  iconFont = true,
   noindex = false,
 } = Astro.props;
 ---
@@ -63,6 +66,7 @@ const {
   crossorigin
 />
 
+{iconFont && (<Fragment>
 <!-- Material Symbols: preconnect para resolver DNS/TLS antecipadamente -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -77,4 +81,5 @@ const {
 <noscript>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,0,0&display=swap">
 </noscript>
+</Fragment>)}
 

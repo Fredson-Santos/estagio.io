@@ -16,6 +16,10 @@ export interface Job {
   is_featured?: boolean;
   is_active?: boolean;
   status?: string;
+  deadline?: string | null;
+  salary_min_cents?: number | null;
+  salary_max_cents?: number | null;
+  duration_months?: number | null;
 }
 
 export interface JobListResponse {

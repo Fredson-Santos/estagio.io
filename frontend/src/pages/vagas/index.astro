@@ -2,6 +2,8 @@
 import Layout from '../../layouts/Layout.astro';
 import JobCard from '../../components/JobCard.astro';
 import { formatModality } from '../../utils/modality';
+import { AREA_LABELS } from '../../utils/areas';
+import Icon from '../../components/Icon.astro';
 import { fetchJobs, fetchPlatforms, getClientIp } from '../../lib/api';
 import type { Job, JobWithDisplay, PlatformResponse } from '../../lib/types';
 
@@ -16,6 +18,17 @@ const LIMIT = 21; // 3 colunas x 7 linhas
 const currentPage = Math.max(1, parseInt(searchParams.get('page') || '1', 10));
 const skip = (currentPage - 1) * LIMIT;
 const sortParam = searchParams.get('sort') || 'recent';
+// Área vem dos links da página da vaga (breadcrumb e vagas parecidas)
+const areaParam = searchParams.get('area');
+const areaLabel = areaParam ? AREA_LABELS[areaParam] : undefined;
+// Mesma busca sem o filtro de área (para o chip removível)
+const withoutAreaUrl = (() => {
+  const params = new URLSearchParams(searchParams.toString());
+  params.delete('area');
+  params.delete('page');
+  const qs = params.toString();
+  return `/vagas${qs ? `?${qs}` : ''}`;
+})();
 
 // Mapear parâmetros do frontend para o backend
 const query = new URLSearchParams();
@@ -23,6 +36,7 @@ if (searchParams.get('q'))        query.append('q',        searchParams.get('q')
 if (searchParams.get('location')) query.append('location', searchParams.get('location') || '');
 if (searchParams.get('type'))     query.append('type',     searchParams.get('type') || '');
 if (searchParams.get('modality')) query.append('modality', searchParams.get('modality') || '');
+if (searchParams.get('area'))     query.append('area',     searchParams.get('area') || '');
 if (searchParams.get('company'))  query.append('company',  searchParams.get('company') || '');
 if (searchParams.get('platform')) query.append('platform', searchParams.get('platform') || '');
 
@@ -102,6 +116,7 @@ function pageUrl(page: number): string {
     <!-- Search Section -->
     <section class="mb-lg">
       <form action="/vagas" method="GET" class="bg-surface-container-lowest p-md rounded-xl border border-outline-variant filter-shadow" id="filter-form">
+        {areaLabel && <input type="hidden" name="area" value={areaParam} />}
         <div class="grid grid-cols-1 md:grid-cols-12 gap-md items-center mb-md">
           <div class="md:col-span-6 relative">
             <span class="material-symbols-outlined absolute left-4 top-1/2 -translate-y-1/2 text-outline">search</span>
@@ -163,7 +178,7 @@ function pageUrl(page: number): string {
       <!-- Main Job Feed -->
       <div class="flex-grow">
         <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-lg gap-md">
-          <p class="font-body-sm text-body-sm text-on-surface-variant">Mostrando <span class="font-bold text-on-surface">{total}</span> oportunidades de estágio</p>
+          <p class="font-body-sm text-body-sm text-on-surface-variant">Mostrando <span class="font-bold text-on-surface">{total}</span> oportunidades de estágio{areaLabel && <> em <a href={withoutAreaUrl} id="remove-area-filter" aria-label={`Remover filtro ${areaLabel}`} class="inline-flex items-center gap-1 align-middle ml-0.5 pl-2.5 pr-1.5 py-0.5 rounded-full bg-primary/10 text-primary dark:text-primary-fixed-dim font-semibold hover:bg-primary/20 transition-colors">{areaLabel}<Icon name="x" size={14} /></a></>}</p>
           <div class="flex items-center gap-sm">
             <span class="text-label-sm font-label-sm text-outline">Ordenar por:</span>
             <div class="relative">
@@ -286,8 +301,11 @@ function pageUrl(page: number): string {
 
 <script>
   // Salva a URL atual com filtros no sessionStorage para navegação de retorno
+  // (sem filtros, esquece a busca anterior para o breadcrumb não voltar a um filtro removido)
   if (window.location.search) {
     sessionStorage.setItem('last_vagas_filter_url', window.location.href);
+  } else {
+    sessionStorage.removeItem('last_vagas_filter_url');
   }
 
   // Autocomplete de cidade desativado temporariamente

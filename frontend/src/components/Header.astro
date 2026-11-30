@@ -1,4 +1,6 @@
 ---
+import Icon from './Icon.astro';
+
 const pathname = Astro.url.pathname;
 const isHome = pathname === '/' || pathname === '/index.html';
 const isVagas = pathname.startsWith('/vagas');
@@ -14,10 +16,10 @@ const isTracker = pathname.startsWith('/tracker');
 
     <!-- Desktop Navigation Links -->
     <div class="hidden md:flex items-center gap-lg absolute left-1/2 -translate-x-1/2">
-      <a class={`font-label-md text-label-md transition-colors duration-200 ${isHome ? 'text-primary border-b-2 border-primary pb-1 font-semibold' : 'text-on-surface-variant hover:text-primary'}`} href="/">Início</a>
-      <a class={`font-label-md text-label-md transition-colors duration-200 ${isVagas ? 'text-primary border-b-2 border-primary pb-1 font-semibold' : 'text-on-surface-variant hover:text-primary'}`} href="/vagas">Vagas</a>
-      <a class={`font-label-md text-label-md transition-colors duration-200 ${isTracker ? 'text-primary border-b-2 border-primary pb-1 font-semibold' : 'text-on-surface-variant hover:text-primary'}`} href="/tracker">Tracker</a>
-      <a class={`font-label-md text-label-md transition-colors duration-200 ${isSobre ? 'text-primary border-b-2 border-primary pb-1 font-semibold' : 'text-on-surface-variant hover:text-primary'}`} href="/sobre">Sobre</a>
+      <a class={`font-label-md text-label-md transition-colors duration-200 ${isHome ? 'text-primary dark:text-primary-fixed-dim border-b-2 border-primary pb-1 font-semibold' : 'text-on-surface-variant hover:text-primary'}`} href="/">Início</a>
+      <a class={`font-label-md text-label-md transition-colors duration-200 ${isVagas ? 'text-primary dark:text-primary-fixed-dim border-b-2 border-primary pb-1 font-semibold' : 'text-on-surface-variant hover:text-primary'}`} href="/vagas">Vagas</a>
+      <a class={`font-label-md text-label-md transition-colors duration-200 ${isTracker ? 'text-primary dark:text-primary-fixed-dim border-b-2 border-primary pb-1 font-semibold' : 'text-on-surface-variant hover:text-primary'}`} href="/tracker">Tracker</a>
+      <a class={`font-label-md text-label-md transition-colors duration-200 ${isSobre ? 'text-primary dark:text-primary-fixed-dim border-b-2 border-primary pb-1 font-semibold' : 'text-on-surface-variant hover:text-primary'}`} href="/sobre">Sobre</a>
     </div>
 
     <!-- Action Buttons -->
@@ -29,16 +31,20 @@ const isTracker = pathname.startsWith('/tracker');
         aria-pressed="false"
         class="w-10 h-10 flex items-center justify-center rounded-full text-on-surface-variant hover:bg-surface-container-high active:scale-95 transition-all"
       >
-        <span id="theme-toggle-icon" class="material-symbols-outlined text-[22px]">dark_mode</span>
+        <Icon name="moon" size={22} data-theme-icon="dark" />
+        <Icon name="sun" size={22} class="hidden" data-theme-icon="light" />
       </button>
 
       <!-- Mobile Menu Hamburger Button -->
       <button 
         id="mobile-menu-btn"
-        aria-label="Abrir menu de navegação" 
+        aria-label="Abrir menu de navegação"
+        aria-expanded="false"
+        aria-controls="mobile-menu"
         class="md:hidden w-10 h-10 flex items-center justify-center rounded-full text-on-surface-variant hover:bg-surface-container-high active:scale-95 transition-all"
       >
-        <span id="mobile-menu-icon" class="material-symbols-outlined text-[24px]">menu</span>
+        <Icon name="menu" size={24} data-menu-icon="closed" />
+        <Icon name="x" size={24} class="hidden" data-menu-icon="open" />
       </button>
     </div>
   </div>
@@ -46,10 +52,10 @@ const isTracker = pathname.startsWith('/tracker');
   <!-- Mobile Drawer Menu -->
   <div id="mobile-menu" class="hidden md:hidden bg-surface-container-lowest border-b border-outline-variant/30 px-gutter py-md shadow-lg transition-all duration-300">
     <div class="flex flex-col gap-sm">
-      <a class={`px-md py-sm rounded-lg font-label-md text-label-md transition-colors ${isHome ? 'bg-primary/10 text-primary font-bold' : 'text-on-surface-variant hover:bg-surface-container-low'}`} href="/">Início</a>
-      <a class={`px-md py-sm rounded-lg font-label-md text-label-md transition-colors ${isVagas ? 'bg-primary/10 text-primary font-bold' : 'text-on-surface-variant hover:bg-surface-container-low'}`} href="/vagas">Vagas</a>
-      <a class={`px-md py-sm rounded-lg font-label-md text-label-md transition-colors ${isTracker ? 'bg-primary/10 text-primary font-bold' : 'text-on-surface-variant hover:bg-surface-container-low'}`} href="/tracker">Tracker</a>
-      <a class={`px-md py-sm rounded-lg font-label-md text-label-md transition-colors ${isSobre ? 'bg-primary/10 text-primary font-bold' : 'text-on-surface-variant hover:bg-surface-container-low'}`} href="/sobre">Sobre</a>
+      <a class={`px-md py-sm rounded-lg font-label-md text-label-md transition-colors ${isHome ? 'bg-primary/10 text-primary dark:text-primary-fixed-dim font-bold' : 'text-on-surface-variant hover:bg-surface-container-low'}`} href="/">Início</a>
+      <a class={`px-md py-sm rounded-lg font-label-md text-label-md transition-colors ${isVagas ? 'bg-primary/10 text-primary dark:text-primary-fixed-dim font-bold' : 'text-on-surface-variant hover:bg-surface-container-low'}`} href="/vagas">Vagas</a>
+      <a class={`px-md py-sm rounded-lg font-label-md text-label-md transition-colors ${isTracker ? 'bg-primary/10 text-primary dark:text-primary-fixed-dim font-bold' : 'text-on-surface-variant hover:bg-surface-container-low'}`} href="/tracker">Tracker</a>
+      <a class={`px-md py-sm rounded-lg font-label-md text-label-md transition-colors ${isSobre ? 'bg-primary/10 text-primary dark:text-primary-fixed-dim font-bold' : 'text-on-surface-variant hover:bg-surface-container-low'}`} href="/sobre">Sobre</a>
     </div>
   </div>
 </nav>
@@ -58,35 +64,23 @@ const isTracker = pathname.startsWith('/tracker');
   // Mobile Menu Toggle
   const mobileMenuBtn = document.getElementById('mobile-menu-btn');
   const mobileMenu = document.getElementById('mobile-menu');
-  const mobileMenuIcon = document.getElementById('mobile-menu-icon');
 
-  if (mobileMenuBtn && mobileMenu && mobileMenuIcon) {
+  if (mobileMenuBtn && mobileMenu) {
     mobileMenuBtn.addEventListener('click', () => {
-      const isExpanded = !mobileMenu.classList.contains('hidden');
-      if (isExpanded) {
-        mobileMenu.classList.add('hidden');
-        mobileMenuIcon.textContent = 'menu';
-        mobileMenuBtn.setAttribute('aria-expanded', 'false');
-      } else {
-        mobileMenu.classList.remove('hidden');
-        mobileMenuIcon.textContent = 'close';
-        mobileMenuBtn.setAttribute('aria-expanded', 'true');
-      }
+      const open = mobileMenu.classList.toggle('hidden') === false;
+      mobileMenuBtn.setAttribute('aria-expanded', String(open));
+      mobileMenuBtn.querySelector('[data-menu-icon="closed"]')?.classList.toggle('hidden', open);
+      mobileMenuBtn.querySelector('[data-menu-icon="open"]')?.classList.toggle('hidden', !open);
     });
   }
 
   // Dark Mode Toggle
   const themeToggleBtn = document.getElementById('theme-toggle-btn');
-  const themeToggleIcon = document.getElementById('theme-toggle-icon');
 
   function updateThemeUI(isDark: boolean) {
-    if (isDark) {
-      document.documentElement.classList.add('dark');
-      if (themeToggleIcon) themeToggleIcon.textContent = 'light_mode';
-    } else {
-      document.documentElement.classList.remove('dark');
-      if (themeToggleIcon) themeToggleIcon.textContent = 'dark_mode';
-    }
+    document.documentElement.classList.toggle('dark', isDark);
+    themeToggleBtn?.querySelector('[data-theme-icon="dark"]')?.classList.toggle('hidden', isDark);
+    themeToggleBtn?.querySelector('[data-theme-icon="light"]')?.classList.toggle('hidden', !isDark);
     if (themeToggleBtn) themeToggleBtn.setAttribute('aria-pressed', String(isDark));
   }
 

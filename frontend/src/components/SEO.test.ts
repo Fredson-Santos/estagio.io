@@ -59,4 +59,15 @@ describe('SEO Component', () => {
     const hidden = await container.renderToString(SEO, { props: { title: 'T', description: 'D', noindex: true } });
     expect(hidden).toContain('<meta name="robots" content="noindex, follow">');
   });
+
+  it('carrega a fonte Material Symbols só quando a página usa', async () => {
+    const container = await AstroContainer.create();
+    const withFont = await container.renderToString(SEO, { props: { title: 'T', description: 'D' } });
+    expect(withFont).toContain('Material+Symbols+Outlined');
+
+    const withoutFont = await container.renderToString(SEO, { props: { title: 'T', description: 'D', iconFont: false } });
+    expect(withoutFont).not.toContain('Material+Symbols');
+    expect(withoutFont).not.toContain('fonts.googleapis.com');
+    expect(withoutFont).toContain('inter-latin-400-normal.woff2');
+  });
 });
